@@ -1,0 +1,911 @@
+# Guía Técnica para Construir una Escena Completa (Motor LÖVE 11.x)
+
+Este documento describe de forma técnica y paso a paso cómo ensamblar una escena completa en este motor 2D modular en Lua para **LÖVE 11.x**, cubriendo desde el espacio virtual de coordenadas, los recursos gráficos, la entidad con máquina de estados, piezas acopladas y cavidades de doble textura, malla corporal y extremidades articuladas, hasta la configuración granular de nodos/segmentos colisionables en telas, controles invertidos de mano, reglas de interacción y orden exacto de actualización y renderizado.
+
+---
+
+## 1. Arquitectura general y espacio virtual (`1280x720`)
+
+El motor opera sobre un lienzo lógico fijo de **`1280x720`** píxeles (`VIRTUAL_W = 1280`, `VIRTUAL_H = 720`) administrado desde [main.lua](main.lua) y configurado en [conf.lua](conf.lua):
+
+- **Escalado limpio (*letterboxing*):** [main.lua](main.lua) calcula `viewport.scale = math.min(winW / 1280, winH / 720)` y traduce coordenadas reales de ventana a espacio virtual mediante `screenToVirtual(sx, sy)` y desplazamientos relativos `dx / viewport.scale`. Toda escena recibe siempre coordenadas virtuales (`0..1280`, `0..720`).
+- **Control de `dt`:** Todos los módulos fijan `math.min(dt or 0, 0.05)` antes de integrar resortes o restricciones.
+- **Módulos disponibles en `src/motor/`:**
+  - [src/assets.lua](src/assets.lua): carga de texturas PNG o generación/cacheo de *placeholders* procedurales (`Canvas`).
+  - [src/motor/spring.lua](src/motor/spring.lua): física 2D (`Spring.new`) y 1D (`Spring.new1D`) sub-integrada (`MAX_STEP = 1/120`).
+  - [src/motor/entity.lua](src/motor/entity.lua): núcleo físico, FSM, medidores, variables, rostro animado y gestor de capas `zIndex`.
+  - [src/motor/part_object.lua](src/motor/part_object.lua): piezas acoplables, cavidades con tope/paredes, suavidad (*softness*) y doble textura.
+  - [src/motor/body_mesh.lua](src/motor/body_mesh.lua): nodos guía del torso con resortes blandos y shader GLSL.
+  - [src/motor/limbs.lua](src/motor/limbs.lua): extremidades rígido-blandas (hueso + pivotes + masa lateral asimétrica + *smear frames*).
+  - [src/motor/cloth.lua](src/motor/cloth.lua): simulación de malla sin gravedad con colisión por nodo/segmento, anti-tuneleo continuo y límite elástico/rasgado.
+  - [src/motor/hand.lua](src/motor/hand.lua): controlador de mano (eje Z + 5 dedos articulados con resorte).
+  - [src/motor/keybind_setup.lua](src/motor/keybind_setup.lua): menú inicial de asignación + validación simultánea anti-*ghosting*.
+  - [src/motor/interactions.lua](src/motor/interactions.lua): evaluador de reglas (`press`, `release`, `move`, `rub`, `insert`, `rub_inside`, `rub_outside`).
+  - [src/motor/stains.lua](src/motor/stains.lua) y [src/motor/subtitles.lua](src/motor/subtitles.lua): partículas parabólicas, marcas persistentes en `Canvas` y cola de subtítulos/pistas.
+
+### Contrato mínimo de una clase Escena
+
+Para reemplazar o añadir una escena (por ejemplo `src/scene_custom.lua`) en [main.lua](main.lua), la tabla de escena debe exponer:
+
+```lua
+Scene.new({ virtualW = 1280, virtualH = 720 })
+scene:applyKeybindings(bindings) -- lista de 5 tokens en orden { k1, k2, k3, k4, k5 }
+scene:keypressed(key)
+scene:keyreleased(key)
+scene:mousemoved(vx, vy, dx, dy)
+scene:mousepressed(vx, vy, button)
+scene:mousereleased(vx, vy, button)
+scene:update(dt)
+scene:draw()
+```
+
+---
+
+## 2. Gestor de recursos y sprites PNG ([src/assets.lua](src/assets.lua))
+
+Cada visual del motor se solicita por **clave** mediante `Assets.get(key, width, height, opts)`:
+
+1. Si existe `assets/sprites/<key>.png` (o la ruta configurada con `Assets.setBasePath(path)`), devuelve `(Image, false)` y la cachea.
+2. Si no existe el archivo PNG, genera un `Canvas` procedural de tamaño `width x height` según `opts.shape`, lo cachea y devuelve `(Canvas, true)`.
+
+| `opts.shape` | Uso recomendado | Opciones destacadas en `opts` |
+| --- | --- | --- |
+| `"rounded"` | Piezas rectangulares redondeadas | `bgColor`, `borderColor`, `accentColor` |
+| `"circle"` | Péndulos, satélites, piezas circulares | `bgColor`, `borderColor`, `accentColor` |
+| `"face"` | Expresiones del rostro | `mood = "calma" \| "sorpresa" \| "esfuerzo" \| "alivio"` |
+| `"cavity_back"` | Capa trasera de objeto con cavidad | `bgColor`, `borderColor`, `accentColor` |
+| `"cavity_front"` | Tapa superior con recorte inferior en arco | `bgColor`, `borderColor`, `accentColor` |
+| `"body_mesh"` | Contorno de torso | `bgColor`, `borderColor`, `accentColor` |
+| `"limb_segment"` | Variante normal de segmento de extremidad | `sideTag`, `sideAScale`, `sideBScale` |
+| `"limb_smear"` | Variante *smear* de movimiento rápido | `bgColor`, `borderColor`, `accentColor` |
+| `"cloth_fabric"` | Textura base de prenda/malla | `bgColor`, `borderColor`, `accentColor` |
+
+> [!TIP]
+> Precalienta texturas al construir la escena usando `Assets.preload({ { key = "...", width = ..., height = ..., opts = { ... } }, ... })` para evitar crear *Canvas* en el primer fotograma de interacción. Si añades PNGs en disco en tiempo de ejecución, llama `Assets.clearCache()`.
+
+---
+
+## 3. Entidad principal, FSM, medidores y rostro ([src/motor/entity.lua](src/motor/entity.lua))
+
+La entidad es el núcleo posicional y lógico al que se acoplan partes, malla corporal y estados.
+
+### 3.1 Instanciación, medidores y variables
+
+```lua
+local entity = Entity.new({
+    name = "Módulo Central",
+    x = 640,           -- también acepta baseX / baseY
+    y = 330,
+    width = 270,
+    height = 280,
+    k = 145,           -- rigidez del resorte del cuerpo
+    damping = 12.5,    -- amortiguamiento
+    mass = 1.4,
+    maxOffset = 75,    -- desplazamiento máximo respecto a (baseX, baseY)
+    breathAmpX = 3.0,  -- oscilación de reposo en X
+    breathAmpY = 4.5,  -- oscilación de reposo en Y
+    breathSpeed = 1.9,
+    zIndex = 0
+})
+
+-- defineMeter(nombre, inicial, minVal, maxVal, tasaDecaimientoPorSegundo)
+entity:defineMeter("energia", 0, 0, 100, 3.2)
+entity:defineMeter("resonancia", 0, 0, 100, 2.8)
+entity:setVar("ciclos", 0)
+```
+
+### 3.2 Rostro animado por imágenes
+
+```lua
+entity:configureFace({
+    offsetX = 0,
+    offsetY = -96,
+    width = 204,
+    height = 124,
+    scaleX = 1,
+    scaleY = 1,
+    zIndex = 22,
+    anchorPartId = nil, -- opcional: anclar el rostro a una PartObject por su id
+    k = 230,
+    damping = 14
+})
+
+entity:registerExpression("calma", {
+    frames = { "face_calma_1", "face_calma_2" },
+    frameDuration = 0.65,
+    loop = true,
+    shake = 0,
+    mood = "calma"
+})
+entity:registerExpression("esfuerzo", {
+    frames = { "face_esfuerzo_1", "face_esfuerzo_2" },
+    frameDuration = 0.22,
+    loop = true,
+    shake = 2.6,
+    mood = "esfuerzo"
+})
+```
+
+- `entity:setFace(exprKey)` (sin duración) cambia la **expresión base**.
+- `entity:setFace(exprKey, duration, priority)` dispara una **reacción temporal** con prioridad; si hay varias activas, gana la mayor `priority` (desempata la más reciente).
+- `entity:impulseFace(ix, iy)` aplica sacudida independiente al resorte del rostro.
+
+### 3.3 Máquina de estados finita (FSM)
+
+```lua
+entity:addState("neutral", {
+    initial = true,
+    face = "calma",
+    onEnter = function(ent, prevState, data)
+        ent.borderColor = { 0.44, 0.72, 0.98, 0.92 }
+    end,
+    onUpdate = function(ent, dt, stateTime) end,
+    onExit = function(ent, nextState, data) end,
+    transitions = {
+        {
+            target = "reaccion",
+            priority = 1,
+            condition = function(ent, stateTime)
+                return ent:getMeter("energia") >= 35 or ent:getMeter("resonancia") >= 30
+            end
+        }
+    }
+})
+```
+
+> [!NOTE]
+> En cada `entity:update(dt)`, se evalúan todas las transiciones salientes del estado activo; si varias cumplen `condition(ent, stateTime)`, se ejecuta la de mayor `priority`. También puedes suscribir observadores globales con `entity:onEnterState(fn)`, `entity:onUpdateState(fn)` y `entity:onExitState(fn)`.
+
+---
+
+## 4. Colocación, anclaje, doble textura y cavidades ([src/motor/part_object.lua](src/motor/part_object.lua))
+
+Cada pieza móvil, zona de interacción o cápsula se instancia con `PartObject.new(opts)` y se registra en la entidad con `entity:addPart(part)`.
+
+### 4.1 Propiedades de posicionamiento y física
+
+```lua
+local placa = PartObject.new({
+    id = "placa_izq",
+    label = "Placa Izquierda",
+    baseX = 455,            -- centro base si está libre (o referencia inicial)
+    baseY = 315,
+    offsetX = 0,            -- desplazamiento adicional sobre su ancla
+    offsetY = 0,
+    width = 118,
+    height = 148,
+    shape = "rounded",      -- "rounded" | "rect" | "circle" | "ellipse"
+    radius = 55,            -- usado si shape == "circle" (por defecto min(w,h)*0.5)
+    scaleX = 1,
+    scaleY = 1,
+    rotation = 0,
+    zIndex = 8,
+    visible = true,
+    spriteKey = "part_placa_izq",
+    dragResponse = 0.28,    -- factor de arrastre al recibir interacción continua
+    softness = 0.0,         -- acolchado/compresión (también admite alias "cushion")
+    spring = { k = 165, damping = 12, mass = 1.0, maxOffset = 70, maxSpeed = 4000 }
+})
+
+entity:addPart(placa)
+```
+
+### 4.2 Tipos de anclaje jerárquico
+
+El módulo `Entity:updatePartsOrdered(dt)` actualiza automáticamente las piezas en orden topológico (padres antes que hijos, con guardia ante ciclos):
+
+- **Acoplada a la entidad (`attachMode = "entity"`):**
+  ```lua
+  part:attachToEntity(followFactor, entity, keepWorldPos)
+  ```
+  - `followFactor = 1.0`: sigue el 100% del desplazamiento de la entidad desde su punto de reposo (`entity:getWorldPosition()` - `entity:getRestPosition()`).
+  - `followFactor = 0.05`: movimiento mínimo respecto a la entidad (útil para cavidades estables).
+- **Acoplada a otra pieza (`attachMode = "part"`):**
+  ```lua
+  satelite:attachToPart("placa_izq", 1.0, false, entity)
+  ```
+  - Si `keepWorldPos == false`, usa `parentPos + offsetX/Y` (reubica relativo al padre).
+  - Si `keepWorldPos == true`, conserva la posición actual guardando `anchorRefX/Y` y sigue deltas futuros multiplicados por `followFactor`.
+- **Libre (`attachMode = "free"`):**
+  ```lua
+  satelite:detach()
+  ```
+
+### 4.3 Mutación en caliente de piezas
+
+Cualquier propiedad puede modificarse en tiempo de ejecución sin reconstruir la escena:
+
+- Geometría y capa: `setPosition(bx, by)`, `setOffset(ox, oy)`, `setSize(w, h)`, `setScale(sx, sy)`, `setRotation(rad)`, `setVisible(bool)`, `setZIndex(z)`.
+- Física y seguimiento: `setPhysics({ k = ..., damping = ..., mass = ..., maxOffset = ..., maxSpeed = ..., dragResponse = ... })`, `setFollowFactor(factor)`, `impulse(ix, iy)`.
+- Suavidad (*cushion*): `setSoftness(value)` o `setSoftness(value, subRegionId)` para una subzona concreta.
+
+### 4.4 Objetos de doble textura y cavidades con límites
+
+Para crear un objeto donde la mano puede introducir los dedos quedando **entre** una textura trasera (`backSpriteKey`) y una tapa frontal (`frontSpriteKey`) que pasa por encima al entrar:
+
+1. Configura `backSpriteKey` + `frontSpriteKey` (y opcionalmente `frontSpriteOpts`, `frontOffsetX`, `frontOffsetY`) en `PartObject.new`.
+2. Define una subzona de borde (`role = "border"`) y una subzona de cavidad (`role = "cavity"`) con `part:addSubRegion(def)`:
+
+```lua
+capsula:addSubRegion({
+    id = "exterior",
+    role = "border",
+    shape = "ring",
+    offsetX = 0, offsetY = 0,
+    innerRx = 62, innerRy = 44,
+    outerRx = 114, outerRy = 78
+})
+
+capsula:addSubRegion({
+    id = "interior",
+    role = "cavity",
+    shape = "ellipse",
+    offsetX = 0, offsetY = 2,
+    rx = 62, ry = 44,
+    entryAxis = { x = 0, y = -1 }, -- vector de avance hacia el fondo (arriba = -Y)
+    maxDepth = 0.68,               -- tope configurable [0.12 .. 1.0]
+    wallHalfWidth = 46,            -- ancho lateral permitido antes de bloquear
+    exitMargin = 10,               -- margen inferior por el que la mano puede salir
+    minLockFingers = 1,            -- mínimo de dedos extendidos requeridos para bloquear dentro
+    blockLateralExit = true,       -- impide salir por los lados mientras hay bloqueo
+    constrainEntry = true,         -- activa contención física y anti-tuneleo por la boca
+    softness = 0.55                -- cedencia elástica en el fondo/paredes si es > 0
+})
+```
+
+- Cuando `Interactions:applyConstraints` bloquea la mano dentro de una subzona `cavity`, llama internamente a `part:setOverlayActive(true)`.
+- Al final del dibujo, `entity:drawForeground(debugMode)` dibuja `part:drawOverlay(...)` por encima de `hand:draw(...)` para las piezas con `overlayActive == true`.
+- Puedes cambiar el tope y paredes en caliente con `capsula:setCavityLimits("interior", { maxDepth = 0.42, wallHalfWidth = 34 })`.
+
+---
+
+## 5. Malla corporal y nodos guía ([src/motor/body_mesh.lua](src/motor/body_mesh.lua))
+
+`BodyMesh` proporciona el contorno deformable del torso y los nodos circulares contra los que colisionan o se atoran las telas y sobre los que se anclan extremidades.
+
+```lua
+local bodyMesh = BodyMesh.new({
+    id = "torso_mesh",
+    entity = entity,
+    width = 244,
+    height = 268,
+    zIndex = 3,
+    spriteKey = "body_mesh_base",
+    shader = BodyMesh.getSoftDeformShader(), -- opcional (se compila y cachea una vez)
+    shaderEnabled = true
+})
+```
+
+### Nodos guía por defecto (`DEFAULT_NODES`)
+
+Si no pasas `opts.nodes`, se crean estos 10 nodos relativos a `(entity.baseX, entity.baseY)`:
+
+| `id` | `offsetX`, `offsetY` | `radius` | `snagFriction` | `pinCloth` | `side` | `soft` |
+| --- | --- | --- | --- | --- | --- | --- |
+| `neck` | `0, -108` | `22` | `0.20` | `false` | `"center"` | `false` |
+| `shoulder_r` | `96, -70` | `28` | `0.85` | `true` | `"a"` | `true` |
+| `chest_r` | `78, -12` | `32` | `0.45` | `false` | `"a"` | `true` |
+| `waist_r` | `64, 38` | `28` | `0.35` | `false` | `"a"` | `true` |
+| `hip_r` | `98, 82` | `36` | `0.78` | `true` | `"a"` | `true` |
+| `pelvis` | `0, 104` | `34` | `0.50` | `false` | `"center"` | `false` |
+| `hip_l` | `-98, 82` | `36` | `0.78` | `true` | `"b"` | `true` |
+| `waist_l` | `-64, 38` | `28` | `0.35` | `false` | `"b"` | `true` |
+| `chest_l` | `-78, -12` | `32` | `0.45` | `false` | `"b"` | `true` |
+| `shoulder_l` | `-96, -70` | `28` | `0.85` | `true` | `"b"` | `true` |
+
+Puedes agregar nodos extra con `bodyMesh:addNode({ id = "...", offsetX = ..., offsetY = ..., radius = ..., snagFriction = ..., pinCloth = ..., side = "a"|"b"|"center", soft = true, k = 190, damping = 13, mass = 0.9, maxOffset = 22 })`, y aplicar impulsos direccionales por lado con `bodyMesh:impulse(ix, iy, sideFilter)`.
+
+---
+
+## 6. Extremidades articuladas ([src/motor/limbs.lua](src/motor/limbs.lua))
+
+Cada extremidad combina un **esqueleto rígido de longitud fija por segmento**, **pivotes con resortes angulares (`angleSpring`)** y **dos masas blandas laterales independientes (`sideASpring` y `sideBSpring`)** con escala asimétrica.
+
+```lua
+local limb = Limb.new({
+    id = "ext_izq",
+    label = "Extremidad Izquierda",
+    zIndex = 12,
+    anchorNodeId = "hip_l",   -- se ancla al nodo del BodyMesh (o usa x/baseX si es nil)
+    anchorOffsetX = -10,
+    anchorOffsetY = 6,
+    followFactor = 1.0,
+    multiTextureEnabled = true,
+    shader = BodyMesh.getSoftDeformShader(),
+    shaderEnabled = true,
+    smearAngularThreshold = 2.6, -- rad/s para activar textura smear automática
+    smearLinearThreshold = 290,  -- px/s para activar textura smear automática
+    smearDuration = 0.16,
+    segments = {
+        {
+            id = "superior",
+            length = 112,
+            restAngle = math.pi * 0.64,
+            minAngle = -1.25,     -- relativo a restAngle en el segmento 1
+            maxAngle = 1.25,
+            k = 128, damping = 9.5,
+            baseWidth = 42,
+            sideAScale = 1.52,    -- asimetría lado A (ej. volumen mayor)
+            sideBScale = 0.80,    -- asimetría lado B
+            massK = 140, massDamping = 7.0, maxMassOffset = 22,
+            textures = {          -- claves opcionales para PNGs en assets/sprites/
+                single = "arm_single",
+                front  = "arm_front",
+                angled = "arm_angled",
+                side   = "arm_side",
+                smear  = "arm_smear"
+            }
+        },
+        {
+            id = "inferior",
+            length = 96,
+            restAngle = -0.34,    -- ángulo relativo al segmento padre
+            minAngle = -1.45,
+            maxAngle = 1.45,
+            k = 152, damping = 10.2,
+            baseWidth = 30,
+            sideAScale = 1.15,
+            sideBScale = 0.88,
+            massK = 165, massDamping = 7.8, maxMassOffset = 18
+        }
+    }
+})
+```
+
+### API de control en vivo de extremidades
+
+- `limb:setMultiTextureEnabled(bool)`: conmuta entre variantes por ángulo (`front`, `angled`, `side`, `smear`) y textura única (`single`).
+- `limb:setSegmentAsymmetry(segIdx, sideAScale, sideBScale)`: ajusta volumen asimétrico en caliente.
+- `limb:setTargetAngle(segIdx, angle)`: cambia el ángulo objetivo del pivote (acotado entre `minAngle` y `maxAngle`).
+- `limb:impulse(segIdx, angularImpulse, massImpulseX, massImpulseY)`: aplica impulso angular y de masa lateral.
+- `limb:swingBurst(angImp1, angImp2, smearDur)`: sacudida combinada que dispara el *smear frame*.
+
+---
+
+## 7. Sistema de telas y control de nodos/segmentos ([src/motor/cloth.lua](src/motor/cloth.lua))
+
+Las telas utilizan integración Verlet **sin gravedad** (la prenda conserva su posición al soltarse) con restricciones estructurales (`struct`) y opcionales de cizalla (`shear`).
+
+### 7.1 Creación y parámetros de `Cloth.new(opts)`
+
+```lua
+local prenda = Cloth.new({
+    id = "prenda_superior",
+    label = "Prenda Superior",
+    x = 640, y = 308,          -- centro inicial antes de applyDrapeAnchors
+    cols = 7, rows = 6,        -- cuadrícula de nodos (mínimo 2x2)
+    width = 186, height = 100,
+    zIndex = 13,
+
+    -- Dinámica de malla (sin gravedad)
+    damping = 0.95,            -- [0.80 .. 0.999]
+    stiffness = 0.88,          -- [0.10 .. 1.0]
+    elasticity = 0.40,         -- [0.0 .. 1.0] (influye en acumulación de esfuerzo al soltar atoro)
+    iterations = 6,            -- iteraciones acopladas del solver
+    nodeRadius = 5,            -- radio físico por nodo colisionable
+    segmentRadius = 4,         -- radio físico por segmento colisionable
+    enableShear = true,        -- enlaces diagonales anti-colapso
+
+    -- Colisión granular al nacer (ver sección 7.2)
+    defaultNodeCollision = false,
+    nodeCollisionMap = { ... },
+    defaultSegmentCollision = false,
+    segmentCollisionMap = { ... },
+
+    -- Límite elástico vs rasgado
+    breakable = false,         -- false = estira hasta maxStretchRatio sin romperse
+    maxStretchRatio = 1.70,    -- elongación máxima cuando breakable = false
+    tearThreshold = 1.85,      -- elongación de rotura cuando breakable = true
+
+    -- Sistema de atoros ("snag") liberables
+    snagEnabled = true,
+    snagFrictionThreshold = 0.55,
+    snagReleaseEffort = 1.15,  -- esfuerzo necesario para zafarse ("effort")
+    snagSnapForce = 125,
+    snagSlipDistance = 24,     -- deslizamiento tangencial para zafarse ("guided_slide")
+    snagCooldown = 0.45,
+
+    -- Agarre con la mano y reacción bilateral
+    grabRadius = 40,
+    grabMinFingers = 1,        -- mínimo de dedos extendidos para agarrar
+    grabStrength = 0.78,
+    reactionForce = 0.42,      -- fuerza de empuje de retorno hacia BodyMesh/Part/Limb
+
+    -- Anclajes iniciales sobre nodos del BodyMesh
+    drapeAnchors = {
+        { col = 1, row = 1, bodyNodeId = "shoulder_l", offsetX = 0, offsetY = -30, effortMultiplier = 1.0, nx = -0.8, ny = -0.6 },
+        { col = 7, row = 1, bodyNodeId = "shoulder_r", offsetX = 0, offsetY = -30, effortMultiplier = 1.0, nx = 0.8,  ny = -0.6 }
+    },
+
+    -- Textura o color procedural
+    spriteKey = "cloth_superior",
+    useTexture = true,
+    color = { 0.22, 0.42, 0.66, 0.90 },
+    borderColor = { 0.56, 0.84, 1.0, 0.95 },
+
+    -- Callbacks
+    onStretch = function(ev) end,
+    onSlide = function(ev) end,
+    onSnag = function(ev) end,
+    onUnsnag = function(ev) end,   -- ev.reason: "effort" | "guided_slide" | "tear" | "manual"
+    onTear = function(ev) end,
+    onClearBody = function(ev) end
+})
+
+-- Obligatorio si definiste drapeAnchors:
+prenda:applyDrapeAnchors(bodyMesh)
+```
+
+> [!IMPORTANT]
+> `applyDrapeAnchors(bodyMesh)` alinea linealmente toda la cuadrícula entre los dos anclajes extremos antes de fijar las esquinas (`snag`) y activa `drapeSettleTime = 0.20`s para que el tejido repose sin disparar falsos rasgados al aparecer. Cuando resetees prendas con `cloth:reset(bodyMesh)`, vuelve a ejecutar este ajuste automáticamente.
+
+---
+
+### 7.2 Cómo activar y desactivar nodos de la tela (colisión y estado)
+
+Cada nodo (`node`) nace con una bandera booleana `node.collidable` resuelta en [`Cloth:resolveNodeCollision`](src/motor/cloth.lua#L756-L779).
+
+- **Si `node.collidable == true`:** el nodo evalúa barrido continuo (*swept CCD*), colisión dura y atoros contra `BodyMesh`, `PartObject` (excepto `"capsula_cavidad"`) y `Limb`. **Nunca** puede atravesar un obstáculo por fuerte o rápido que se jale.
+- **Si `node.collidable == false`:** el nodo participa en la malla elástica (resortes, agarre con mano, dibujo del mesh), pero atraviesa libremente los colisionadores sin provocar rebotes ni saltos sobre el cuerpo.
+
+#### Forma A: Configurar nodos al crear la tela (`defaultNodeCollision` + `nodeCollisionMap`)
+
+`nodeCollisionMap` acepta **5 formatos distintos** (si un nodo no coincide con el mapa, hereda `defaultNodeCollision`, que por defecto es `true` salvo que indiques `false`):
+
+1. **Función evaluadora `(col, row, idx, cols, rows) -> boolean`** (recomendada para patrones regulares):
+   ```lua
+   defaultNodeCollision = false,
+   nodeCollisionMap = function(col, row, idx, cols, rows)
+       -- Activa colisión solo en el dobladillo inferior y esquinas bajas
+       return (row == rows) or (row >= rows - 1 and (col == 1 or col == cols))
+   end
+   ```
+2. **Tabla por filas (`rows`) y/o columnas (`cols`):**
+   ```lua
+   defaultNodeCollision = false,
+   nodeCollisionMap = {
+       rows = { [1] = true, [6] = true }, -- fila 1 y fila 6 colisionan
+       cols = { [1] = true, [7] = true }  -- columna 1 y 7 colisionan
+   }
+   ```
+3. **Tabla por clave exacta `"col,row"`:**
+   ```lua
+   defaultNodeCollision = true,
+   nodeCollisionMap = {
+       ["3,2"] = false,
+       ["4,2"] = false,
+       ["5,2"] = false
+   }
+   ```
+4. **Matriz 2D indexada por `[row][col]`:**
+   ```lua
+   defaultNodeCollision = false,
+   nodeCollisionMap = {
+       [6] = { [1] = true, [2] = true, [6] = true, [7] = true }
+   }
+   ```
+5. **Tabla por índice lineal `idx = (row - 1) * cols + col`:**
+   ```lua
+   defaultNodeCollision = true,
+   nodeCollisionMap = { [10] = false, [11] = false }
+   ```
+
+> [!NOTE]
+> El orden de prioridad dentro de `nodeCollisionMap` cuando es tabla es: 1) `map[idx]`, 2) `map["col,row"]`, 3) `map[row][col]`, 4) `map.rows[row]`, 5) `map.cols[col]`, y finalmente `defaultNodeCollision`.
+
+#### Forma B: Activar o desactivar nodos en tiempo de ejecución
+
+```lua
+-- Por coordenadas de rejilla (col, row):
+prenda:setNodeCollision(4, 3, true)   -- activa colisión del nodo (col=4, row=3)
+prenda:setNodeCollision(4, 3, false)  -- desactiva colisión del nodo (col=4, row=3)
+
+-- Por índice lineal único (nodeIdx):
+prenda:setNodeCollision(18, true)
+
+-- Consultar estado e inventario:
+local activo = prenda:isNodeCollidable(4, 3)     -- o prenda:isNodeCollidable(18)
+local activos, total = prenda:getNodeCollisionCount()
+```
+
+#### Forma C: Fijar o liberar nodos puntuales (*snag* / desatorar)
+
+Si necesitas clavar un nodo a un colisionador o liberarlo por código:
+
+```lua
+local n = prenda:getNode(1, 1)
+-- addSnag(node, colliderId, colliderType, ax, ay, releaseEffort, nx, ny, silent)
+-- Nota: si silent es false/nil, exige node.collidable == true
+prenda:addSnag(n, "shoulder_l", "body", n.x, n.y, 1.5, -0.8, -0.6, false)
+
+-- Liberar un nodo específico o todos:
+prenda:unsnagNode(n, "manual", 0, 0)
+prenda:releaseAllSnags("manual")
+```
+
+---
+
+### 7.3 Cómo activar y desactivar segmentos (enlaces) de la tela
+
+Cada enlace entre dos nodos (`link.a`, `link.b`) tiene `link.collidable` (por defecto `defaultSegmentCollision = false`), evaluado en [`Cloth:resolveSegmentCollision`](src/motor/cloth.lua#L781-L807).
+
+#### Al crear la tela (`defaultSegmentCollision` + `segmentCollisionMap`)
+
+`segmentCollisionMap` soporta:
+
+1. **Función `(a, b, kind, orientation, linkIdx, cols, rows) -> boolean`:**
+   - `kind`: `"struct"` o `"shear"`
+   - `orientation`: `"h"` (horizontal), `"v"` (vertical), `"d"` (diagonal)
+   ```lua
+   defaultSegmentCollision = false,
+   segmentCollisionMap = function(a, b, kind, orientation, linkIdx, cols, rows)
+       return (kind == "struct") and (orientation == "h" and a.row == rows)
+   end
+   ```
+2. **Tabla por índice `linkIdx`, clave de extremos `"c1,r1-c2,r2"` (en cualquier orden), `kind`, `orientation`, `rows` o `cols`:**
+   ```lua
+   defaultSegmentCollision = false,
+   segmentCollisionMap = {
+       ["1,6-2,6"] = true,
+       kind = { struct = true },
+       orientation = { h = true },
+       rows = { [6] = true }
+   }
+   ```
+
+#### En tiempo de ejecución
+
+```lua
+prenda:setSegmentCollision(linkIdx, true)
+prenda:setSegmentCollision(linkIdx, false)
+local segActivo = prenda:isSegmentCollidable(linkIdx)
+local segActivos, segTotal = prenda:getSegmentCollisionCount()
+```
+
+> [!TIP]
+> **Regla práctica de diseño para telas estables sobre el torso:**
+> - Coloca `drapeAnchors` fuera del radio de los nodos guía (`radius` + `nodeRadius`) para que la tela no nazca incrustada dentro de un colisionador.
+> - Deja `defaultNodeCollision = false` y `defaultSegmentCollision = false` en la zona central que reposa sobre el torso, activando `true` en bordes inferiores, dobladillos o zonas diseñadas para envolver, chocar o atorarse. Así evitas vibraciones al descansar sobre los nodos internos y garantizas no-penetración absoluta donde el borde interactúa con partes y extremidades.
+
+### 7.4 Comportamiento físico bajo tirones extremos
+
+El *solver* de [src/motor/cloth.lua](src/motor/cloth.lua) garantiza físicamente que:
+1. **Ningún nodo o segmento colisionable atraviesa obstáculos:** cada movimiento (externo, Verlet, agarre de mano sub-escalado y cada iteración de restricciones) pasa por barrido continuo y proyección dura.
+2. **Si está atorado (`snag`) o bloqueado contra un obstáculo y se jala de más:** el extremo bloqueado mantiene peso nulo hacia el interior del obstáculo; la tela no atraviesa la superficie sino que **se estira hasta `maxStretchRatio`** (si `breakable = false`) o **se rompe limpiamente** cuando `strain >= tearThreshold` (si `breakable = true`, disparando `onTear`).
+
+---
+
+## 8. Mano articulada y menú anti-*ghosting* ([src/motor/hand.lua](src/motor/hand.lua), [src/motor/keybind_setup.lua](src/motor/keybind_setup.lua))
+
+### 8.1 Convención de controles de la mano
+
+- **Posición XY:** Ratón proyectado a `0..1280`, `0..720` (`hand:setPosition(vx, vy)`).
+- **Eje Z (contacto):** `"space"`. Mantener presionado baja la mano al plano de contacto (`zSpring -> 1`, `hand:isInContact() == true`); soltar la eleva (`zSpring -> 0`).
+- **5 dedos (`q`, `w`, `e`, `r`, `t` o botones remapeados):** **lógica extendida por defecto / presionar para contraer**:
+  - **Sin presionar (reposo):** el dedo está **extendido** (`extension = 1`, `active = true`).
+  - **Al mantener su tecla o botón de ratón (`mouse1`, `mouse2`, etc.):** el dedo se **contrae** (`spring -> 0`, `extension -> 0`, `active = false`).
+  - **Al soltar:** regresa suavemente a extensión (`spring -> 1`).
+- **Punto efectivo de contacto (`hand:getContactPoint()`):** promedio geométrico de las yemas de todos los dedos extendidos (`f.active == true`); si todos están contraídos (`getExtendedCount() == 0`), devuelve el centro de la palma `(hand.x, hand.y)`.
+
+Métodos útiles:
+```lua
+hand:setFingerBindings({ "a", "s", "mouse1", "mouse2", "d" })
+hand:isInContact()
+hand:isFingerExtended("q")   -- alias de isFingerActive("q")
+hand:isFingerContracted("q") -- true si el dedo está contraído
+hand:getExtendedCount()      -- cantidad de dedos extendidos [0..5]
+hand:getClosedCount()        -- 5 - getExtendedCount()
+hand:getActiveFingers()      -- lista ordenada de dedos extendidos, ej. { "w", "e" }
+```
+
+### 8.2 Menú inicial `KeybindSetup`
+
+En [main.lua](main.lua), `KeybindSetup.new(...)` bloquea temporalmente la escena en dos fases:
+1. **Fase `"assign"`:** detecta 5 pulsaciones (teclado o ratón, excluyendo `space`, `escape`, `f1`, `f2`, `f11`, `delete`, y permitiendo deshacer con `backspace`).
+2. **Fase `"verify"`:** exige mantener `"space"` y luego activar simultáneamente los 5 botones elegidos en orden `1 -> 2 -> 3 -> 4 -> 5` sin soltar ninguno; al completarse llama `onComplete(bindings)`, conecta los bindings vía `scene:applyKeybindings(bindings)` y muestra el aviso `"configuración realizada"`. Puede reabrirse en cualquier momento con `F2`.
+
+---
+
+## 9. Interacciones, partículas/marcas y subtítulos
+
+### 9.1 Reglas de interacción ([src/motor/interactions.lua](src/motor/interactions.lua))
+
+```lua
+interactions:register({
+    id = "cavidad_rub_inside_preciso",
+    partId = "capsula_cavidad",      -- "*" para cualquier pieza
+    subRegionId = "interior",        -- nil para toda la pieza
+    action = "rub_inside",           -- "press" | "release" | "move" | "rub" | "insert" | "rub_inside" | "rub_outside"
+    requiredFingers = { "w", "e" },  -- "any", string ("w") o tabla ({ "w", "e" })
+    strictFingers = false,           -- true exige exactamente ese conjunto y ninguno más
+    minFingers = 1,
+    maxFingers = 2,
+    exactFingers = nil,
+    direction = { "up", "down" },    -- "any", "horizontal", "vertical", octante o tabla { x, y, minDot }
+    minSpeed = 0,
+    minDepth = 0,
+    cooldown = 0.08,
+    requireContact = true,
+    priority = 12,
+    callback = function(ev)
+        -- Campos disponibles en ev:
+        -- ev.part, ev.partId, ev.subRegionId, ev.depth, ev.softness, ev.compression,
+        -- ev.resistance, ev.cushionYield, ev.x, ev.y, ev.vx, ev.vy, ev.speed,
+        -- ev.direction, ev.cardinalDirection, ev.dirX, ev.dirY, ev.fingers, ev.fingerCount, ev.dt
+    end
+})
+```
+
+### 9.2 Partículas y marcas persistentes ([src/motor/stains.lua](src/motor/stains.lua))
+
+- `stains:emitBurst({ x, y, count, angle, spread, speedMin, speedMax, gravity, radiusMin, radiusMax, color, landingOffsetMin, landingOffsetMax, leaveMark })`: emite gotas/partículas parabólicas que al aterrizar o agotar vuelo dejan mancha permanente en un `Canvas` `1280x720`.
+- `stains:addMark(x, y, radius, color)` dibuja una marca directa y `stains:clear()` limpia el lienzo.
+
+### 9.3 Subtítulos y pistas iniciales ([src/motor/subtitles.lua](src/motor/subtitles.lua))
+
+- `subtitles:push(speaker, text, duration, { accentColor = ... })`: encola mensajes.
+- `subtitles:sayNow(...)`: interrumpe cola y muestra inmediatamente.
+- `subtitles:setFingerHintLabel(str)` / `notifyControlUsed("space" | "fingers" | "mouse")` / `notifyMouseMoved(dist)`.
+
+---
+
+## 10. Orden obligatorio del bucle `update(dt)` y renderizado `draw()`
+
+El orden de ejecución en cada fotograma es crítico para evitar retrasos de 1 fotograma entre las restricciones de cavidad, la posición de la mano, los esqueletos y la colisión de telas:
+
+### 10.1 Secuencia exacta de `Scene:update(dt)`
+
+```lua
+function SceneCustom:update(dt)
+    local clamped = math.min(dt or 0, 0.05)
+    if clamped <= 0 then return end
+
+    -- 1. Actualizar resortes Z y de los 5 dedos de la mano
+    self.hand:updateControls(clamped)
+
+    -- 2. Evaluar y aplicar restricciones de cavidades sobre rawContactPoint
+    self.interactions:applyConstraints(clamped, self.hand, self.entity)
+
+    -- 3. Integrar posición final (o retorno suave tras soltar restricción) y velocidad XY
+    self.hand:updateKinematics(clamped)
+
+    -- 4. Actualizar núcleo de la entidad, FSM, medidores, rostro y piezas acopladas
+    self.entity:update(clamped)
+
+    -- 5. Actualizar nodos guía del BodyMesh siguiendo a la entidad
+    self.bodyMesh:update(clamped, self.entity)
+
+    -- 6. Actualizar huesos, pivotes y masas laterales de extremidades (después del BodyMesh)
+    self.limb:update(clamped, self.entity, self.bodyMesh)
+
+    -- 7. Simular telas con posiciones ya actualizadas de mano, cuerpo, piezas y extremidades
+    Cloth.updateAll(self.cloths, clamped, {
+        hand = self.hand,
+        entity = self.entity,
+        bodyMesh = self.bodyMesh,
+        parts = self.entity:getAllParts(),
+        limbs = { self.limb }
+    })
+
+    -- 8. Detectar impactos/frotamientos/inserciones y disparar callbacks
+    self.interactions:update(clamped, self.hand, self.entity)
+
+    -- 9. Avanzar partículas parabólicas, marcas y subtítulos
+    self.stains:update(clamped)
+    self.subtitles:update(clamped)
+end
+```
+
+### 10.2 Secuencia de capas y `Scene:draw()`
+
+La convención recomendada de `zIndex` en la escena mantiene la profundidad visual consistente:
+
+| `zIndex` sugerido | Elemento |
+| --- | --- |
+| `0` | Cuerpo base (`Entity:drawBody`) |
+| `3` | Malla corporal (`BodyMesh`) |
+| `8–10` | Piezas de soporte (`placa`, `pendulo`) |
+| `12` | Extremidades articuladas (`Limb`) |
+| `13–15` | Telas (`Cloth`: superior e inferior) |
+| `14` | Piezas satélite acopladas |
+| `16` | Cápsula de cavidad (capa base `backSpriteKey`) |
+| `22` | Rostro animado (`Entity:drawFace`) |
+| *(post-mano)* | Tapa frontal de cavidad (`entity:drawForeground` cuando `overlayActive == true`) |
+
+```lua
+function SceneCustom:draw()
+    self:drawGrid()
+    self.stains:drawMarks() -- marcas persistentes detrás del sujeto
+
+    local extraLayers = {
+        { zIndex = self.bodyMesh.zIndex, drawFn = function() self.bodyMesh:draw(self.debugMode, self.entity) end },
+        { zIndex = self.limb.zIndex,     drawFn = function() self.limb:draw(self.debugMode) end }
+    }
+    for _, c in ipairs(self.cloths) do
+        extraLayers[#extraLayers + 1] = {
+            zIndex = c.zIndex,
+            drawFn = function() c:draw(self.debugMode) end
+        }
+    end
+
+    self.entity:draw(self.debugMode, extraLayers)
+    self.stains:drawParticles()
+    self.hand:draw(self.debugMode)
+    self.entity:drawForeground(self.debugMode) -- dibuja frontSpriteKey encima de la mano al entrar en cavidades
+    self.subtitles:draw(self.virtualW, self.virtualH)
+end
+```
+
+> [!WARNING]
+> Tanto `BodyMesh:draw` como `Limb:draw` restauran `love.graphics.setShader()`, y [main.lua](main.lua) lo vuelve a limpiar tras `scene:draw()`, asegurando que el menú `KeybindSetup` y el HUD nunca hereden el shader de deformación.
+
+---
+
+## 11. Plantilla mínima lista para copiar
+
+Puedes usar este esqueleto en `src/scene_custom.lua` como punto de partida limpio para cualquier escena nueva:
+
+```lua
+local Hand = require("src.motor.hand")
+local Entity = require("src.motor.entity")
+local PartObject = require("src.motor.part_object")
+local Interactions = require("src.motor.interactions")
+local Stains = require("src.motor.stains")
+local Subtitles = require("src.motor.subtitles")
+local BodyMesh = require("src.motor.body_mesh")
+local Limb = require("src.motor.limbs")
+local Cloth = require("src.motor.cloth")
+
+local SceneCustom = {}
+SceneCustom.__index = SceneCustom
+
+function SceneCustom.new(opts)
+    opts = opts or {}
+    local vw, vh = opts.virtualW or 1280, opts.virtualH or 720
+
+    local self = setmetatable({
+        virtualW = vw,
+        virtualH = vh,
+        debugMode = false,
+        hand = Hand.new({ x = vw * 0.5, y = vh * 0.72 }),
+        stains = Stains.new(vw, vh),
+        subtitles = Subtitles.new(),
+        interactions = Interactions.new(),
+        entity = Entity.new({ name = "Prototipo", x = 640, y = 340 }),
+        cloths = {}
+    }, SceneCustom)
+
+    self.entity:defineMeter("energia", 0, 0, 100, 3.0)
+    self.entity:registerExpression("calma", { frames = { "custom_calma" }, mood = "calma" })
+    self.entity:addState("reposo", { initial = true, face = "calma" })
+
+    self.bodyMesh = BodyMesh.new({ entity = self.entity, zIndex = 3 })
+    self.limb = Limb.new({ anchorNodeId = "hip_l", zIndex = 12 })
+
+    local panel = PartObject.new({
+        id = "panel_central",
+        baseX = 460, baseY = 340,
+        width = 110, height = 130,
+        zIndex = 8
+    })
+    panel:attachToEntity(1.0, self.entity)
+    self.entity:addPart(panel)
+
+    local prenda = Cloth.new({
+        id = "capa_superior",
+        x = 640, y = 310,
+        cols = 6, rows = 5,
+        width = 180, height = 100,
+        zIndex = 13,
+        breakable = false,
+        maxStretchRatio = 1.70,
+        defaultNodeCollision = false,
+        nodeCollisionMap = function(col, row, _, cols, rows)
+            return row == rows or col == 1 or col == cols
+        end,
+        defaultSegmentCollision = false,
+        segmentCollisionMap = function(a, _, kind, orientation, _, _, rows)
+            return kind == "struct" and orientation == "h" and a.row == rows
+        end,
+        drapeAnchors = {
+            { col = 1, row = 1, bodyNodeId = "shoulder_l", offsetY = -30 },
+            { col = 6, row = 1, bodyNodeId = "shoulder_r", offsetY = -30 }
+        }
+    })
+    prenda:applyDrapeAnchors(self.bodyMesh)
+    self.cloths = { prenda }
+
+    self.interactions:register({
+        id = "panel_frote",
+        partId = "panel_central",
+        action = "rub",
+        minFingers = 1,
+        cooldown = 0.08,
+        callback = function(ev)
+            self.entity:addMeter("energia", 15 * ev.dt)
+            self.limb:swingBurst(ev.dirX * 3, -ev.dirY * 2, 0.14)
+        end
+    })
+
+    return self
+end
+
+function SceneCustom:applyKeybindings(bindings)
+    self.hand:setFingerBindings(bindings)
+    self.hand.spaceHeld = false
+    self.hand.zSpring:setTarget(0)
+    self.subtitles:setFingerHintLabel(table.concat(self.hand:getFingerDisplayLabels(), " "))
+end
+
+function SceneCustom:keypressed(key)
+    if key == "f1" then
+        self.debugMode = not self.debugMode
+        return
+    end
+    self.hand:keypressed(key)
+end
+
+function SceneCustom:keyreleased(key)
+    self.hand:keyreleased(key)
+end
+
+function SceneCustom:mousemoved(vx, vy, dx, dy)
+    self.hand:setPosition(vx, vy)
+end
+
+function SceneCustom:mousepressed(vx, vy, button)
+    self.hand:mousepressed(vx, vy, button)
+end
+
+function SceneCustom:mousereleased(vx, vy, button)
+    self.hand:mousereleased(vx, vy, button)
+end
+
+function SceneCustom:update(dt)
+    local clamped = math.min(dt or 0, 0.05)
+    if clamped <= 0 then return end
+    self.hand:updateControls(clamped)
+    self.interactions:applyConstraints(clamped, self.hand, self.entity)
+    self.hand:updateKinematics(clamped)
+    self.entity:update(clamped)
+    self.bodyMesh:update(clamped, self.entity)
+    self.limb:update(clamped, self.entity, self.bodyMesh)
+    Cloth.updateAll(self.cloths, clamped, {
+        hand = self.hand,
+        entity = self.entity,
+        bodyMesh = self.bodyMesh,
+        parts = self.entity:getAllParts(),
+        limbs = { self.limb }
+    })
+    self.interactions:update(clamped, self.hand, self.entity)
+    self.stains:update(clamped)
+    self.subtitles:update(clamped)
+end
+
+function SceneCustom:draw()
+    love.graphics.clear(0.08, 0.11, 0.16, 1)
+    self.stains:drawMarks()
+    local extra = {
+        { zIndex = self.bodyMesh.zIndex, drawFn = function() self.bodyMesh:draw(self.debugMode, self.entity) end },
+        { zIndex = self.limb.zIndex,     drawFn = function() self.limb:draw(self.debugMode) end },
+        { zIndex = self.cloths[1].zIndex, drawFn = function() self.cloths[1]:draw(self.debugMode) end }
+    }
+    self.entity:draw(self.debugMode, extra)
+    self.stains:drawParticles()
+    self.hand:draw(self.debugMode)
+    self.entity:drawForeground(self.debugMode)
+    self.subtitles:draw(self.virtualW, self.virtualH)
+end
+
+return SceneCustom
+```
+
+---
+
+## 12. Lista de verificación y errores comunes a evitar
+
+- **Olvidar `applyDrapeAnchors(bodyMesh)` tras crear una tela con `drapeAnchors`:** la tela permanecerá en su `spawnX/spawnY` hasta el primer `update`, y sin `applyDrapeAnchors` en la inicialización o en un `reset` personalizado perderá sus anclajes iniciales.
+- **Activar colisión en nodos interiores que nacen dentro de un `BodyMesh`:** si un nodo interior con `collidable = true` nace solapado al centro de un nodo de `BodyMesh`, recibirá una proyección fuerte al primer fotograma; usa `nodeCollisionMap` para dejar colisionables solo los bordes/tramos necesarios o ajusta `offsetX`/`offsetY` de los anclajes.
+- **Invertir el orden `applyConstraints` / `updateKinematics`:** si actualizas `hand:updateKinematics` antes que `interactions:applyConstraints`, los topes de cavidad se aplicarán con un fotograma de desfase.
+- **Asumir que presionar una tecla de dedo lo extiende:** recuerda que en este motor la mano reposa con los 5 dedos **extendidos** y cada tecla/botón asignado **contrae** su dedo mientras se mantiene pulsado.
+- **Omitir `entity:drawForeground(debugMode)` después de `hand:draw`:** las piezas con doble textura (`frontSpriteKey`) nunca aparecerán por encima de los dedos al insertarlos en la cavidad.

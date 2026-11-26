@@ -98,11 +98,11 @@ function Hand.new(opts)
             key = key,
             label = FINGER_LABELS[key],
             held = false,
-            active = false,
-            extension = 0,
+            active = true,
+            extension = 1,
             spring = Spring.new1D({
-                value = 0,
-                target = 0,
+                value = 1,
+                target = 1,
                 k = opts.fingerK or 290,
                 damping = opts.fingerDamping or 22,
                 mass = 1,
@@ -234,8 +234,9 @@ function Hand:setFingerBindings(list)
         if f then
             f.label = formatShortLabel(token)
             f.held = false
-            f.active = false
-            f.spring:setTarget(0)
+            f.active = true
+            f.extension = 1
+            f.spring:setTarget(1)
         end
     end
     return self
@@ -279,7 +280,7 @@ function Hand:keypressed(key)
     local f = fingerId and self.fingers[fingerId] or nil
     if f then
         f.held = true
-        f.spring:setTarget(1)
+        f.spring:setTarget(0)
         return true
     end
     return false
@@ -295,7 +296,7 @@ function Hand:keyreleased(key)
     local f = fingerId and self.fingers[fingerId] or nil
     if f then
         f.held = false
-        f.spring:setTarget(0)
+        f.spring:setTarget(1)
         return true
     end
     return false
@@ -313,7 +314,7 @@ function Hand:mousepressed(vx, vy, button)
     local f = fingerId and self.fingers[fingerId] or nil
     if f then
         f.held = true
-        f.spring:setTarget(1)
+        f.spring:setTarget(0)
         return true
     end
     return false
@@ -331,7 +332,7 @@ function Hand:mousereleased(vx, vy, button)
     local f = fingerId and self.fingers[fingerId] or nil
     if f then
         f.held = false
-        f.spring:setTarget(0)
+        f.spring:setTarget(1)
         return true
     end
     return false
@@ -360,7 +361,7 @@ function Hand:updateControls(dt)
     for _, key in ipairs(self.fingerOrder) do
         local f = self.fingers[key]
         f.extension = f.spring:update(clamped)
-        f.active = f.held or (f.extension >= 0.48)
+        f.active = (not f.held) and (f.extension >= 0.48)
     end
 end
 
@@ -431,6 +432,18 @@ function Hand:isFingerActive(key)
         f = self.fingers[self.inputToFinger[key]]
     end
     return f ~= nil and f.active
+end
+
+function Hand:isFingerExtended(key)
+    return self:isFingerActive(key)
+end
+
+function Hand:isFingerContracted(key)
+    local f = self.fingers[key]
+    if not f and self.inputToFinger[key] then
+        f = self.fingers[self.inputToFinger[key]]
+    end
+    return f ~= nil and (not f.active)
 end
 
 function Hand:getExtendedCount()

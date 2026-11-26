@@ -38,7 +38,7 @@ function Subtitles.new(opts)
             {
                 id = "fingers",
                 keyLabel = "Q W E R T",
-                desc = "Extender o flexionar cada dedo",
+                desc = "Mantener para contraer cada dedo",
                 used = false,
                 alpha = 1.0,
                 holdTimer = 0.75

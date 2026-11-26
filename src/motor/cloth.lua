@@ -3,6 +3,8 @@ local Assets = require("src.assets")
 local Cloth = {}
 Cloth.__index = Cloth
 
+local SURFACE_EPS = 0.08
+
 local VERTEX_FORMAT = {
     { "VertexPosition", "float", 2 },
     { "VertexTexCoord", "float", 2 },
@@ -24,6 +26,612 @@ local function closestPointOnSegment(px, py, x1, y1, x2, y2)
     end
     local t = clamp(((px - x1) * vx + (py - y1) * vy) / lenSq, 0, 1)
     return x1 + vx * t, y1 + vy * t, t
+end
+
+local function closestPointsBetweenSegments(x1, y1, x2, y2, x3, y3, x4, y4)
+    local d1x = x2 - x1
+    local d1y = y2 - y1
+    local d2x = x4 - x3
+    local d2y = y4 - y3
+    local rx = x1 - x3
+    local ry = y1 - y3
+    local a = d1x * d1x + d1y * d1y
+    local e = d2x * d2x + d2y * d2y
+    local f = d2x * rx + d2y * ry
+    local s, t
+
+    if a <= 1e-6 and e <= 1e-6 then
+        return x1, y1, 0, x3, y3, 0
+    end
+    if a <= 1e-6 then
+        s = 0
+        t = clamp(f / e, 0, 1)
+    else
+        local c = d1x * rx + d1y * ry
+        if e <= 1e-6 then
+            t = 0
+            s = clamp(-c / a, 0, 1)
+        else
+            local b = d1x * d2x + d1y * d2y
+            local denom = a * e - b * b
+            if denom > 1e-6 then
+                s = clamp((b * f - c * e) / denom, 0, 1)
+            else
+                s = 0
+            end
+            t = (b * s + f) / e
+            if t < 0 then
+                t = 0
+                s = clamp(-c / a, 0, 1)
+            elseif t > 1 then
+                t = 1
+                s = clamp((b - c) / a, 0, 1)
+            end
+        end
+    end
+
+    return x1 + d1x * s, y1 + d1y * s, s, x3 + d2x * t, y3 + d2y * t, t
+end
+
+local function sweepSegmentAgainstCircle(x0, y0, x1, y1, cx, cy, R)
+    local dx = x1 - x0
+    local dy = y1 - y0
+    local fx = x0 - cx
+    local fy = y0 - cy
+    local c = fx * fx + fy * fy - R * R
+
+    if c <= 0 then
+        local dist = math.sqrt(fx * fx + fy * fy)
+        local nx = (dist > 1e-6) and (fx / dist) or 0
+        local ny = (dist > 1e-6) and (fy / dist) or -1
+        return true, 0, nx, ny
+    end
+
+    local a = dx * dx + dy * dy
+    if a <= 1e-9 then
+        return false
+    end
+
+    local b = fx * dx + fy * dy
+    if b >= 0 then
+        return false
+    end
+
+    local disc = b * b - a * c
+    if disc < 0 then
+        return false
+    end
+
+    local t = (-b - math.sqrt(disc)) / a
+    if t < 0 or t > 1 then
+        return false
+    end
+
+    local hx = x0 + dx * t - cx
+    local hy = y0 + dy * t - cy
+    local len = math.sqrt(hx * hx + hy * hy)
+    local nx = (len > 1e-6) and (hx / len) or 0
+    local ny = (len > 1e-6) and (hy / len) or -1
+    return true, t, nx, ny
+end
+
+local function sweepSegmentAgainstAABB(x0, y0, x1, y1, hw, hh)
+    if math.abs(x0) <= hw and math.abs(y0) <= hh then
+        local ox = hw - math.abs(x0)
+        local oy = hh - math.abs(y0)
+        if ox < oy then
+            return true, 0, (x0 >= 0) and 1 or -1, 0, 0
+        else
+            return true, 0, 0, (y0 >= 0) and 1 or -1, 0
+        end
+    end
+
+    local dx = x1 - x0
+    local dy = y1 - y0
+    local tMin = 0
+    local tMax = 1
+    local hitNx, hitNy = 0, -1
+
+    if math.abs(dx) < 1e-9 then
+        if x0 < -hw or x0 > hw then
+            return false
+        end
+    else
+        local inv = 1 / dx
+        local t1 = (-hw - x0) * inv
+        local t2 = (hw - x0) * inv
+        local nx1 = -1
+        if t1 > t2 then
+            t1, t2 = t2, t1
+            nx1 = 1
+        end
+        if t1 > tMin then
+            tMin = t1
+            hitNx, hitNy = nx1, 0
+        end
+        if t2 < tMax then
+            tMax = t2
+        end
+        if tMin > tMax then
+            return false
+        end
+    end
+
+    if math.abs(dy) < 1e-9 then
+        if y0 < -hh or y0 > hh then
+            return false
+        end
+    else
+        local inv = 1 / dy
+        local t1 = (-hh - y0) * inv
+        local t2 = (hh - y0) * inv
+        local ny1 = -1
+        if t1 > t2 then
+            t1, t2 = t2, t1
+            ny1 = 1
+        end
+        if t1 > tMin then
+            tMin = t1
+            hitNx, hitNy = 0, ny1
+        end
+        if t2 < tMax then
+            tMax = t2
+        end
+        if tMin > tMax then
+            return false
+        end
+    end
+
+    if tMin < 0 or tMin > 1 then
+        return false
+    end
+    return true, tMin, hitNx, hitNy, tMax
+end
+
+local function sweepSegmentAgainstCapsule(x0, y0, x1, y1, x1c, y1c, x2c, y2c, R)
+    local vx = x2c - x1c
+    local vy = y2c - y1c
+    local segLen = math.sqrt(vx * vx + vy * vy)
+    if segLen <= 1e-5 then
+        return sweepSegmentAgainstCircle(x0, y0, x1, y1, x1c, y1c, R)
+    end
+
+    local ux = vx / segLen
+    local uy = vy / segLen
+    local pxAxis = -uy
+    local pyAxis = ux
+    local mx = (x1c + x2c) * 0.5
+    local my = (y1c + y2c) * 0.5
+
+    local lx0 = (x0 - mx) * ux + (y0 - my) * uy
+    local ly0 = (x0 - mx) * pxAxis + (y0 - my) * pyAxis
+    local lx1 = (x1 - mx) * ux + (y1 - my) * uy
+    local ly1 = (x1 - mx) * pxAxis + (y1 - my) * pyAxis
+
+    local bestT = 2
+    local bestNx, bestNy = 0, -1
+    local anyHit = false
+
+    local hRect, tRect, rNx, rNy = sweepSegmentAgainstAABB(lx0, ly0, lx1, ly1, segLen * 0.5, R)
+    if hRect and tRect < bestT then
+        bestT = tRect
+        bestNx = rNx * ux + rNy * pxAxis
+        bestNy = rNx * uy + rNy * pyAxis
+        anyHit = true
+    end
+
+    local h1, t1, c1Nx, c1Ny = sweepSegmentAgainstCircle(x0, y0, x1, y1, x1c, y1c, R)
+    if h1 and t1 < bestT then
+        bestT = t1
+        bestNx, bestNy = c1Nx, c1Ny
+        anyHit = true
+    end
+
+    local h2, t2, c2Nx, c2Ny = sweepSegmentAgainstCircle(x0, y0, x1, y1, x2c, y2c, R)
+    if h2 and t2 < bestT then
+        bestT = t2
+        bestNx, bestNy = c2Nx, c2Ny
+        anyHit = true
+    end
+
+    if not anyHit then
+        return false
+    end
+    return true, bestT, bestNx, bestNy
+end
+
+local function buildColliders(bodyMesh, parts, limbs)
+    local cols = {}
+
+    if bodyMesh and bodyMesh.getNodes then
+        for _, bNode in ipairs(bodyMesh:getNodes()) do
+            cols[#cols + 1] = {
+                kind = "circle",
+                sourceType = "body",
+                id = bNode.id,
+                x = bNode.x,
+                y = bNode.y,
+                r = bNode.radius,
+                vx = bNode.vx or 0,
+                vy = bNode.vy or 0,
+                snagFriction = bNode.snagFriction or 0.3,
+                pinCloth = (bNode.pinCloth == true),
+                ref = bNode
+            }
+        end
+    end
+
+    if parts then
+        for _, part in ipairs(parts) do
+            if part.visible and part.id ~= "capsula_cavidad" then
+                local px, py = part:getWorldPosition()
+                local sx = math.max(0.1, part.scaleX or 1)
+                local sy = math.max(0.1, part.scaleY or 1)
+                if part.shape == "circle" then
+                    cols[#cols + 1] = {
+                        kind = "circle",
+                        sourceType = "part",
+                        id = part.id,
+                        x = px,
+                        y = py,
+                        r = part.radius * math.max(sx, sy),
+                        vx = 0,
+                        vy = 0,
+                        ref = part
+                    }
+                else
+                    local rot = part.rotation or 0
+                    cols[#cols + 1] = {
+                        kind = "box",
+                        sourceType = "part",
+                        id = part.id,
+                        x = px,
+                        y = py,
+                        hw = part.width * 0.5 * sx,
+                        hh = part.height * 0.5 * sy,
+                        cosR = math.cos(rot),
+                        sinR = math.sin(rot),
+                        vx = 0,
+                        vy = 0,
+                        ref = part
+                    }
+                end
+            end
+        end
+    end
+
+    if limbs then
+        for _, limb in ipairs(limbs) do
+            if limb and limb.visible and limb.getCollisionCapsules then
+                for segIdx, cap in ipairs(limb:getCollisionCapsules()) do
+                    cols[#cols + 1] = {
+                        kind = "capsule",
+                        sourceType = "limb",
+                        id = limb.id .. "_pivot_" .. tostring(segIdx),
+                        segIdx = segIdx,
+                        x1 = cap.x1,
+                        y1 = cap.y1,
+                        x2 = cap.x2,
+                        y2 = cap.y2,
+                        r = cap.radius,
+                        vx = cap.vx or 0,
+                        vy = cap.vy or 0,
+                        ref = limb
+                    }
+                end
+            end
+        end
+    end
+
+    return cols
+end
+
+local function projectPointOutOfCollider(px, py, radius, col)
+    if col.kind == "circle" then
+        local minDist = col.r + radius
+        local dx = px - col.x
+        local dy = py - col.y
+        local dSq = dx * dx + dy * dy
+        if dSq < minDist * minDist then
+            local dist = math.sqrt(dSq)
+            local nx = (dist > 1e-5) and (dx / dist) or 0
+            local ny = (dist > 1e-5) and (dy / dist) or -1
+            local pen = (minDist - dist) + SURFACE_EPS
+            return true, px + nx * pen, py + ny * pen, pen, nx, ny
+        end
+    elseif col.kind == "capsule" then
+        local cx, cy = closestPointOnSegment(px, py, col.x1, col.y1, col.x2, col.y2)
+        local minDist = col.r + radius
+        local dx = px - cx
+        local dy = py - cy
+        local dSq = dx * dx + dy * dy
+        if dSq < minDist * minDist then
+            local dist = math.sqrt(dSq)
+            local nx = (dist > 1e-5) and (dx / dist) or 0
+            local ny = (dist > 1e-5) and (dy / dist) or -1
+            local pen = (minDist - dist) + SURFACE_EPS
+            return true, px + nx * pen, py + ny * pen, pen, nx, ny
+        end
+    elseif col.kind == "box" then
+        local rx = px - col.x
+        local ry = py - col.y
+        local lx = rx * col.cosR + ry * col.sinR
+        local ly = -rx * col.sinR + ry * col.cosR
+        local hw = col.hw + radius
+        local hh = col.hh + radius
+        if math.abs(lx) < hw and math.abs(ly) < hh then
+            local ox = hw - math.abs(lx)
+            local oy = hh - math.abs(ly)
+            local nlx, nly = lx, ly
+            local lnx, lny, pen
+            if ox < oy then
+                lnx = (lx >= 0) and 1 or -1
+                lny = 0
+                pen = ox + SURFACE_EPS
+                nlx = lnx * (hw + SURFACE_EPS)
+            else
+                lnx = 0
+                lny = (ly >= 0) and 1 or -1
+                pen = oy + SURFACE_EPS
+                nly = lny * (hh + SURFACE_EPS)
+            end
+            local wx = col.x + nlx * col.cosR - nly * col.sinR
+            local wy = col.y + nlx * col.sinR + nly * col.cosR
+            local wnx = lnx * col.cosR - lny * col.sinR
+            local wny = lnx * col.sinR + lny * col.cosR
+            return true, wx, wy, pen, wnx, wny
+        end
+    end
+    return false, px, py, 0, 0, 0
+end
+
+local function sweepPointAgainstCollider(x0, y0, x1, y1, radius, col)
+    if col.kind == "circle" then
+        return sweepSegmentAgainstCircle(x0, y0, x1, y1, col.x, col.y, col.r + radius)
+    elseif col.kind == "capsule" then
+        return sweepSegmentAgainstCapsule(x0, y0, x1, y1, col.x1, col.y1, col.x2, col.y2, col.r + radius)
+    elseif col.kind == "box" then
+        local rx0, ry0 = x0 - col.x, y0 - col.y
+        local rx1, ry1 = x1 - col.x, y1 - col.y
+        local lx0 = rx0 * col.cosR + ry0 * col.sinR
+        local ly0 = -rx0 * col.sinR + ry0 * col.cosR
+        local lx1 = rx1 * col.cosR + ry1 * col.sinR
+        local ly1 = -rx1 * col.sinR + ry1 * col.cosR
+        local hit, tHit, lnx, lny = sweepSegmentAgainstAABB(lx0, ly0, lx1, ly1, col.hw + radius, col.hh + radius)
+        if not hit then
+            return false
+        end
+        local wnx = lnx * col.cosR - lny * col.sinR
+        local wny = lnx * col.sinR + lny * col.cosR
+        return true, tHit, wnx, wny
+    end
+    return false
+end
+
+local function sweepNodeMove(startX, startY, targetX, targetY, radius, colliders)
+    if not colliders or #colliders == 0 then
+        return targetX, targetY, false, 0, 0, nil, 0
+    end
+
+    local curX, curY = startX, startY
+    local destX, destY = targetX, targetY
+    local anyBlocked = false
+    local lastNx, lastNy = 0, 0
+    local lastCol = nil
+    local totalPen = 0
+    local maxSlide = math.max(8, radius * 2.4)
+
+    for _ = 1, 3 do
+        local bestT = 2
+        local bestNx, bestNy = 0, -1
+        local bestCol = nil
+
+        for _, col in ipairs(colliders) do
+            local hit, tHit, nx, ny = sweepPointAgainstCollider(curX, curY, destX, destY, radius, col)
+            if hit and tHit < bestT then
+                bestT = tHit
+                bestNx, bestNy = nx, ny
+                bestCol = col
+            end
+        end
+
+        if not bestCol then
+            curX, curY = destX, destY
+            break
+        end
+
+        anyBlocked = true
+        lastNx, lastNy = bestNx, bestNy
+        lastCol = bestCol
+
+        if bestT <= 0 then
+            local pushed, px, py, pen, pnx, pny = projectPointOutOfCollider(curX, curY, radius, bestCol)
+            if pushed then
+                curX, curY = px, py
+                bestNx, bestNy = pnx, pny
+                lastNx, lastNy = pnx, pny
+                totalPen = totalPen + pen
+            end
+        else
+            curX = curX + (destX - curX) * bestT + bestNx * SURFACE_EPS
+            curY = curY + (destY - curY) * bestT + bestNy * SURFACE_EPS
+        end
+
+        local remX = destX - curX
+        local remY = destY - curY
+        local vn = remX * bestNx + remY * bestNy
+        if vn < 0 then
+            remX = remX - vn * bestNx
+            remY = remY - vn * bestNy
+        end
+
+        local tx, ty = -bestNy, bestNx
+        local vt = clamp(remX * tx + remY * ty, -maxSlide, maxSlide)
+        destX = curX + tx * vt
+        destY = curY + ty * vt
+
+        if (destX - curX) ^ 2 + (destY - curY) ^ 2 < 1e-4 then
+            break
+        end
+    end
+
+    for _ = 1, 2 do
+        local moved = false
+        for _, col in ipairs(colliders) do
+            local pushed, px, py, pen, pnx, pny = projectPointOutOfCollider(curX, curY, radius, col)
+            if pushed then
+                curX, curY = px, py
+                anyBlocked = true
+                lastNx, lastNy = pnx, pny
+                lastCol = col
+                totalPen = totalPen + pen
+                moved = true
+            end
+        end
+        if not moved then
+            break
+        end
+    end
+
+    return curX, curY, anyBlocked, lastNx, lastNy, lastCol, totalPen
+end
+
+local function pushSegmentEndpoints(a, b, t, nx, ny, pen)
+    local aLocked = a.pinned or (a.snag ~= nil)
+    local bLocked = b.pinned or (b.snag ~= nil)
+    if a.blocked and (nx * a.blockNx + ny * a.blockNy) < -0.45 and (not bLocked) and (not b.blocked) then
+        aLocked = true
+    elseif b.blocked and (nx * b.blockNx + ny * b.blockNy) < -0.45 and (not aLocked) and (not a.blocked) then
+        bLocked = true
+    end
+
+    local wA = aLocked and 0 or (1 - t)
+    local wB = bLocked and 0 or t
+    local wSum = wA + wB
+    if wSum <= 1e-5 then
+        wA = (a.pinned or a.snag) and 0 or (1 - t)
+        wB = (b.pinned or b.snag) and 0 or t
+        wSum = wA + wB
+    end
+    if wSum > 1e-5 then
+        local sA = (wA / wSum) * pen
+        local sB = (wB / wSum) * pen
+        a.x = a.x + nx * sA
+        a.y = a.y + ny * sA
+        b.x = b.x + nx * sB
+        b.y = b.y + ny * sB
+        return true
+    end
+    return false
+end
+
+local function projectSegmentOutOfCollider(a, b, prevAx, prevAy, prevBx, prevBy, sr, col)
+    if col.kind == "circle" then
+        local cx, cy, t = closestPointOnSegment(col.x, col.y, a.x, a.y, b.x, b.y)
+        local minDist = col.r + sr
+        local dx = cx - col.x
+        local dy = cy - col.y
+        local dSq = dx * dx + dy * dy
+
+        if prevAx then
+            local pcx, pcy = closestPointOnSegment(col.x, col.y, prevAx, prevAy, prevBx, prevBy)
+            local v0x = pcx - col.x
+            local v0y = pcy - col.y
+            local v0LenSq = v0x * v0x + v0y * v0y
+            if v0LenSq > 1e-6 and (v0x * dx + v0y * dy) < 0 then
+                local sweptHit = sweepSegmentAgainstCircle(pcx, pcy, cx, cy, col.x, col.y, minDist)
+                if sweptHit or dSq < minDist * minDist then
+                    local v0Len = math.sqrt(v0LenSq)
+                    local nx, ny = v0x / v0Len, v0y / v0Len
+                    local behind = -(dx * nx + dy * ny)
+                    local pen = minDist + math.max(0, behind) + SURFACE_EPS
+                    if pushSegmentEndpoints(a, b, t, nx, ny, pen) then
+                        return true, nx, ny, pen, cx, cy
+                    end
+                end
+            end
+        end
+
+        if dSq < minDist * minDist then
+            local dist = math.sqrt(dSq)
+            local nx = (dist > 1e-5) and (dx / dist) or 0
+            local ny = (dist > 1e-5) and (dy / dist) or -1
+            local pen = (minDist - dist) + SURFACE_EPS
+            if pushSegmentEndpoints(a, b, t, nx, ny, pen) then
+                return true, nx, ny, pen, cx, cy
+            end
+        end
+    elseif col.kind == "capsule" then
+        local c1x, c1y, tSeg, c2x, c2y = closestPointsBetweenSegments(a.x, a.y, b.x, b.y, col.x1, col.y1, col.x2, col.y2)
+        local minDist = col.r + sr
+        local dx = c1x - c2x
+        local dy = c1y - c2y
+        local dSq = dx * dx + dy * dy
+
+        if prevAx then
+            local pc1x, pc1y, _, pc2x, pc2y = closestPointsBetweenSegments(prevAx, prevAy, prevBx, prevBy, col.x1, col.y1, col.x2, col.y2)
+            local v0x = pc1x - pc2x
+            local v0y = pc1y - pc2y
+            local v0LenSq = v0x * v0x + v0y * v0y
+            if v0LenSq > 1e-6 and (v0x * dx + v0y * dy) < 0 then
+                local sweptHit = sweepSegmentAgainstCapsule(pc1x, pc1y, c1x, c1y, col.x1, col.y1, col.x2, col.y2, minDist)
+                if sweptHit or dSq < minDist * minDist then
+                    local v0Len = math.sqrt(v0LenSq)
+                    local nx, ny = v0x / v0Len, v0y / v0Len
+                    local behind = -(dx * nx + dy * ny)
+                    local pen = minDist + math.max(0, behind) + SURFACE_EPS
+                    if pushSegmentEndpoints(a, b, tSeg, nx, ny, pen) then
+                        return true, nx, ny, pen, c1x, c1y
+                    end
+                end
+            end
+        end
+
+        if dSq < minDist * minDist then
+            local dist = math.sqrt(dSq)
+            local nx = (dist > 1e-5) and (dx / dist) or 0
+            local ny = (dist > 1e-5) and (dy / dist) or -1
+            local pen = (minDist - dist) + SURFACE_EPS
+            if pushSegmentEndpoints(a, b, tSeg, nx, ny, pen) then
+                return true, nx, ny, pen, c1x, c1y
+            end
+        end
+    elseif col.kind == "box" then
+        local rax, ray = a.x - col.x, a.y - col.y
+        local rbx, rby = b.x - col.x, b.y - col.y
+        local ax = rax * col.cosR + ray * col.sinR
+        local ay = -rax * col.sinR + ray * col.cosR
+        local bx = rbx * col.cosR + rby * col.sinR
+        local by = -rbx * col.sinR + rby * col.cosR
+        local hw = col.hw + sr
+        local hh = col.hh + sr
+
+        local hit, tEnter, _, _, tExit = sweepSegmentAgainstAABB(ax, ay, bx, by, hw, hh)
+        if hit then
+            local tMid = clamp((tEnter + (tExit or tEnter)) * 0.5, 0, 1)
+            local lx = ax + (bx - ax) * tMid
+            local ly = ay + (by - ay) * tMid
+            local ox = hw - math.abs(lx)
+            local oy = hh - math.abs(ly)
+            local lnx, lny, pen
+            if ox < oy then
+                lnx = (lx >= 0) and 1 or -1
+                lny = 0
+                pen = ox + SURFACE_EPS
+            else
+                lnx = 0
+                lny = (ly >= 0) and 1 or -1
+                pen = oy + SURFACE_EPS
+            end
+            local wnx = lnx * col.cosR - lny * col.sinR
+            local wny = lnx * col.sinR + lny * col.cosR
+            if pushSegmentEndpoints(a, b, tMid, wnx, wny, pen) then
+                return true, wnx, wny, pen, (a.x + b.x) * 0.5, (a.y + b.y) * 0.5
+            end
+        end
+    end
+
+    return false, 0, 0, 0, 0, 0
 end
 
 function Cloth.new(opts)
@@ -200,7 +808,6 @@ end
 
 function Cloth:setNodeCollision(col, row, enabled)
     if enabled == nil then
-        -- Overload: setNodeCollision(nodeIdx, enabled)
         local node = self.nodes[col]
         if node then
             node.collidable = (row == true)
@@ -287,6 +894,13 @@ function Cloth:buildGrid()
                 y = y,
                 oldX = x,
                 oldY = y,
+                safeX = x,
+                safeY = y,
+                iterX = x,
+                iterY = y,
+                blocked = false,
+                blockNx = 0,
+                blockNy = 0,
                 u = (c - 1) / (self.cols - 1),
                 v = (r - 1) / (self.rows - 1),
                 invMass = 1.0,
@@ -387,7 +1001,6 @@ function Cloth:applyDrapeAnchors(bodyMesh)
         end
     end
 
-    -- Refit grid smoothly between two top anchors so initial strain stays relaxed (~1.0)
     if #resolved >= 2 then
         table.sort(resolved, function(p, q)
             return p.anc.col < q.anc.col
@@ -410,6 +1023,10 @@ function Cloth:applyDrapeAnchors(bodyMesh)
                     n.y = gy
                     n.oldX = gx
                     n.oldY = gy
+                    n.safeX = gx
+                    n.safeY = gy
+                    n.iterX = gx
+                    n.iterY = gy
                 end
             end
             for _, link in ipairs(self.links) do
@@ -429,6 +1046,10 @@ function Cloth:applyDrapeAnchors(bodyMesh)
         node.y = item.ay
         node.oldX = item.ax
         node.oldY = item.ay
+        node.safeX = item.ax
+        node.safeY = item.ay
+        node.iterX = item.ax
+        node.iterY = item.ay
         local effort = self.snagReleaseEffort * (anc.effortMultiplier or 1.0)
         if self:addSnag(node, item.cid, "body", item.ax, item.ay, effort, anc.nx or 0, anc.ny or -1, true) then
             node.snag.offsetX = anc.offsetX or 0
@@ -546,7 +1167,6 @@ function Cloth:pullNode(nodeOrIdx, tx, ty, strength)
     end
     local s = clamp(strength or 0.85, 0.05, 1.0)
     if node.snag then
-        -- Tug directly on snagged node's effort/slide
         local dx = tx - node.x
         local dy = ty - node.y
         local dist = math.sqrt(dx * dx + dy * dy)
@@ -661,7 +1281,6 @@ function Cloth:updateSnags(dt, hand, bodyMesh, parts, limbs)
             node.oldX = s.anchorX
             node.oldY = s.anchorY
 
-            -- Compute pull from neighboring unbroken links + direct hand pull if grabbed
             local sumDx, sumDy, nCount = 0, 0, 0
             for _, nb in ipairs(node.neighbors) do
                 sumDx = sumDx + (nb.x - node.x)
@@ -679,7 +1298,6 @@ function Cloth:updateSnags(dt, hand, bodyMesh, parts, limbs)
                 pullDx = pullDx + (cx - node.x) * 0.85
                 pullDy = pullDy + (cy - node.y) * 0.85
             elseif self.grabbedNode and cx and cy then
-                -- Propagate extra hand tension toward snags when another node of the same cloth is grabbed
                 local hdx = cx - node.x
                 local hdy = cy - node.y
                 local hdist = math.sqrt(hdx * hdx + hdy * hdy)
@@ -697,14 +1315,12 @@ function Cloth:updateSnags(dt, hand, bodyMesh, parts, limbs)
                 local tangComp = math.abs(pullDx * txAxis + pullDy * tyAxis)
                 local normRatio = tangComp / pullLen
 
-                -- Guided slide release along tangent of obstacle
                 if normRatio >= 0.45 and pullLen >= 10 then
                     s.slideDist = s.slideDist + tangComp * dt * 2.2
                 else
                     s.slideDist = math.max(0, s.slideDist - 10 * dt)
                 end
 
-                -- Effort buildup from sustained tension or hard pulls
                 if pullLen >= 16 then
                     local factor = (pullLen / self.snagSnapForce) * (2.6 + self.elasticity)
                     s.effort = s.effort + factor * dt * 2.2
@@ -729,25 +1345,24 @@ function Cloth:updateSnags(dt, hand, bodyMesh, parts, limbs)
     self.snagCount = activeSnags
 end
 
-function Cloth:updateHandGrab(hand, canGrab)
+function Cloth:acquireHandGrab(hand, canGrab)
     if (not canGrab) or (not hand) or (not hand:isInContact()) then
         self.grabbedNode = nil
         self.grabCluster = {}
-        return false
+        return false, nil, nil, 0
     end
 
-    local isConstrained = hand:isPositionConstrained()
-    if isConstrained then
+    if hand:isPositionConstrained() then
         self.grabbedNode = nil
         self.grabCluster = {}
-        return false
+        return false, nil, nil, 0
     end
 
     local fingerCount = hand:getExtendedCount()
     if fingerCount < self.grabMinFingers then
         self.grabbedNode = nil
         self.grabCluster = {}
-        return false
+        return false, nil, nil, 0
     end
 
     local cx, cy = hand:getContactPoint()
@@ -773,254 +1388,262 @@ function Cloth:updateHandGrab(hand, canGrab)
 
     if self.grabbedNode then
         local grip = clamp(self.grabStrength * (0.65 + fingerCount * 0.08), 0.25, 0.98)
-        local n = self.grabbedNode
-        if not n.snag then
-            n.x = n.x + (cx - n.x) * grip
-            n.y = n.y + (cy - n.y) * grip
-            n.oldX = n.x - (cx - n.oldX) * 0.12
-            n.oldY = n.y - (cy - n.oldY) * 0.12
-        end
-        for _, nb in ipairs(self.grabCluster) do
-            if not nb.snag then
-                nb.x = nb.x + (cx - nb.x) * (grip * 0.28)
-                nb.y = nb.y + (cy - nb.y) * (grip * 0.28)
-            end
-        end
-        return true
+        return true, cx, cy, grip
     end
 
+    return false, nil, nil, 0
+end
+
+local function recordNodeHit(nodeHits, node, col, nx, ny, pen)
+    local rec = nodeHits[node]
+    if not rec then
+        nodeHits[node] = {
+            col = col,
+            nx = nx,
+            ny = ny,
+            pen = pen
+        }
+    else
+        rec.col = col
+        rec.nx = nx
+        rec.ny = ny
+        rec.pen = rec.pen + pen
+    end
+end
+
+local function recordSegmentHit(segHits, link, col, nx, ny, pen, hitX, hitY)
+    local rec = segHits[link]
+    if not rec then
+        segHits[link] = {
+            col = col,
+            nx = nx,
+            ny = ny,
+            pen = pen,
+            hitX = hitX,
+            hitY = hitY
+        }
+    else
+        rec.col = col
+        rec.nx = nx
+        rec.ny = ny
+        rec.pen = rec.pen + pen
+        rec.hitX = hitX
+        rec.hitY = hitY
+    end
+end
+
+function Cloth:applyHandGrabStep(cx, cy, mainGrip, clusterGrip, colliders, nodeHits)
+    local n = self.grabbedNode
+    if not n then
+        return
+    end
+
+    if not n.snag then
+        local sx, sy = n.x, n.y
+        local tx = n.x + (cx - n.x) * mainGrip
+        local ty = n.y + (cy - n.y) * mainGrip
+        if n.collidable and colliders and #colliders > 0 then
+            local nxPos, nyPos, blocked, bnx, bny, hitCol, pen = sweepNodeMove(sx, sy, tx, ty, self.nodeRadius, colliders)
+            n.x, n.y = nxPos, nyPos
+            n.blocked = blocked
+            n.blockNx, n.blockNy = bnx, bny
+            if blocked and hitCol and nodeHits then
+                recordNodeHit(nodeHits, n, hitCol, bnx, bny, math.max(1, pen))
+            end
+        else
+            n.x, n.y = tx, ty
+        end
+    end
+
+    for _, nb in ipairs(self.grabCluster) do
+        if not nb.snag then
+            local sx, sy = nb.x, nb.y
+            local tx = nb.x + (cx - nb.x) * clusterGrip
+            local ty = nb.y + (cy - nb.y) * clusterGrip
+            if nb.collidable and colliders and #colliders > 0 then
+                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen = sweepNodeMove(sx, sy, tx, ty, self.nodeRadius, colliders)
+                nb.x, nb.y = nxPos, nyPos
+                nb.blocked = blocked
+                nb.blockNx, nb.blockNy = bnx, bny
+                if blocked and hitCol and nodeHits then
+                    recordNodeHit(nodeHits, nb, hitCol, bnx, bny, math.max(1, pen))
+                end
+            else
+                nb.x, nb.y = tx, ty
+            end
+        end
+    end
+end
+
+function Cloth:updateHandGrab(hand, canGrab, colliders)
+    local active, cx, cy, grip = self:acquireHandGrab(hand, canGrab)
+    if active then
+        self:applyHandGrabStep(cx, cy, grip, grip * 0.28, colliders, nil)
+        return true
+    end
     return false
 end
 
-function Cloth:solveConstraints(dt)
-    local maxStrain = 1.0
-    local stiff = self.stiffness
+function Cloth:tearLink(link, strain)
+    if link.broken then
+        return
+    end
+    local a = link.a
+    local b = link.b
+    link.broken = true
+    self.brokenCount = self.brokenCount + 1
+    self.tearCount = self.tearCount + 1
+    if a.snag then
+        self:unsnagNode(a, "tear", 0, 0)
+    end
+    if b.snag then
+        self:unsnagNode(b, "tear", 0, 0)
+    end
+    self:fireCallback("onTear", {
+        link = link,
+        strain = strain,
+        x = (a.x + b.x) * 0.5,
+        y = (a.y + b.y) * 0.5
+    })
+end
 
-    for iter = 1, self.iterations do
-        local isFinal = (iter == self.iterations)
-        for _, link in ipairs(self.links) do
-            if not link.broken then
-                local a = link.a
-                local b = link.b
-                local dx = b.x - a.x
-                local dy = b.y - a.y
-                local dist = math.sqrt(dx * dx + dy * dy)
-                if dist > 1e-5 then
-                    local strain = dist / link.restLength
-                    link.strain = strain
-                    if isFinal and strain > maxStrain then
-                        maxStrain = strain
+function Cloth:solveConstraintPass(allowTear, hardMaxOnly)
+    local stiff = self.stiffness
+    for _, link in ipairs(self.links) do
+        if not link.broken then
+            local a = link.a
+            local b = link.b
+            local dx = b.x - a.x
+            local dy = b.y - a.y
+            local dist = math.sqrt(dx * dx + dy * dy)
+            if dist > 1e-5 then
+                local strain = dist / link.restLength
+                link.strain = strain
+
+                if allowTear and self.breakable and (self.drapeSettleTime <= 0) and strain >= self.tearThreshold then
+                    self:tearLink(link, strain)
+                elseif (not hardMaxOnly) or ((not self.breakable) and strain > self.maxStretchRatio) then
+                    local diff
+                    if (not self.breakable) and strain > self.maxStretchRatio then
+                        local excessDist = dist - link.restLength * self.maxStretchRatio
+                        diff = excessDist / dist
+                        if not hardMaxOnly then
+                            diff = math.max(((dist - link.restLength) / dist) * stiff, diff)
+                        end
+                    else
+                        diff = ((dist - link.restLength) / dist) * stiff
                     end
 
-                    -- Tearing is ONLY allowed when explicitly enabled (self.breakable == true)
-                    if self.breakable and (self.drapeSettleTime <= 0) and iter == 1 and strain >= self.tearThreshold then
-                        link.broken = true
-                        self.brokenCount = self.brokenCount + 1
-                        self.tearCount = self.tearCount + 1
-                        if a.snag then
-                            self:unsnagNode(a, "tear", 0, 0)
-                        end
-                        if b.snag then
-                            self:unsnagNode(b, "tear", 0, 0)
-                        end
-                        self:fireCallback("onTear", {
-                            link = link,
-                            strain = strain,
-                            x = (a.x + b.x) * 0.5,
-                            y = (a.y + b.y) * 0.5
-                        })
-                    else
-                        local targetDist = link.restLength
-                        local diff = (dist - targetDist) / dist
-                        local corrScale = stiff
+                    local aFixed = a.pinned or (a.snag ~= nil)
+                    local bFixed = b.pinned or (b.snag ~= nil)
+                    local wA = aFixed and 0 or a.invMass
+                    local wB = bFixed and 0 or b.invMass
 
-                        -- Non-breakable cloth enforces an elastic ceiling so extreme pulls cannot break or explode it
-                        if (not self.breakable) and strain > self.maxStretchRatio then
-                            local excessDist = dist - link.restLength * self.maxStretchRatio
-                            local hardDiff = excessDist / dist
-                            corrScale = 1.0
-                            diff = math.max(diff * stiff, hardDiff)
-                        else
-                            diff = diff * corrScale
+                    local cx = dx * diff
+                    local cy = dy * diff
+                    if wA > 0 and a.blocked and (not bFixed) and (not b.blocked) then
+                        if (cx * a.blockNx + cy * a.blockNy) < -1e-4 then
+                            wA = 0
                         end
+                    elseif wB > 0 and b.blocked and (not aFixed) and (not a.blocked) then
+                        if ((-cx) * b.blockNx + (-cy) * b.blockNy) < -1e-4 then
+                            wB = 0
+                        end
+                    end
 
-                        local aFixed = a.pinned or (a.snag ~= nil)
-                        local bFixed = b.pinned or (b.snag ~= nil)
-                        local wA = aFixed and 0 or a.invMass
-                        local wB = bFixed and 0 or b.invMass
-                        local wSum = wA + wB
-                        if wSum > 0 then
-                            local cx = dx * diff
-                            local cy = dy * diff
-                            a.x = a.x + cx * (wA / wSum)
-                            a.y = a.y + cy * (wA / wSum)
-                            b.x = b.x - cx * (wB / wSum)
-                            b.y = b.y - cy * (wB / wSum)
+                    local wSum = wA + wB
+                    if wSum > 0 then
+                        a.x = a.x + cx * (wA / wSum)
+                        a.y = a.y + cy * (wA / wSum)
+                        b.x = b.x - cx * (wB / wSum)
+                        b.y = b.y - cy * (wB / wSum)
+                    end
+                end
+            end
+        end
+    end
+end
+
+function Cloth:resolveHardNodeCollisions(colliders, useIterSweep, nodeHits)
+    if not colliders or #colliders == 0 then
+        return
+    end
+    local nr = self.nodeRadius
+    for _, node in ipairs(self.nodes) do
+        if node.collidable and (not node.pinned) and (not node.snag) then
+            if useIterSweep then
+                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen = sweepNodeMove(
+                    node.iterX, node.iterY, node.x, node.y, nr, colliders
+                )
+                node.x, node.y = nxPos, nyPos
+                node.blocked = blocked
+                node.blockNx, node.blockNy = bnx, bny
+                if blocked and hitCol and nodeHits then
+                    recordNodeHit(nodeHits, node, hitCol, bnx, bny, math.max(0.5, pen))
+                end
+            else
+                for _, col in ipairs(colliders) do
+                    local pushed, px, py, pen, pnx, pny = projectPointOutOfCollider(node.x, node.y, nr, col)
+                    if pushed then
+                        node.x, node.y = px, py
+                        node.blocked = true
+                        node.blockNx, node.blockNy = pnx, pny
+                        if nodeHits then
+                            recordNodeHit(nodeHits, node, col, pnx, pny, pen)
                         end
                     end
                 end
             end
         end
     end
-
-    self.maxStrain = maxStrain
-    if maxStrain >= self.stretchThreshold and (self.elapsedTime - self.lastStretchTime) >= 0.25 then
-        self.lastStretchTime = self.elapsedTime
-        local cx, cy = self:getCentroid()
-        self:fireCallback("onStretch", {
-            strain = maxStrain,
-            x = cx,
-            y = cy
-        })
-    end
 end
 
-local function pushSegmentEndpoints(a, b, t, nx, ny, pen)
-    local wA = (a.pinned or a.snag) and 0 or (1 - t)
-    local wB = (b.pinned or b.snag) and 0 or t
-    local wSum = wA + wB
-    if wSum > 1e-5 then
-        local sA = (wA / wSum) * pen
-        local sB = (wB / wSum) * pen
-        a.x = a.x + nx * sA
-        a.y = a.y + ny * sA
-        b.x = b.x + nx * sB
-        b.y = b.y + ny * sB
+function Cloth:resolveHardSegmentCollisions(colliders, useIterPrev, segHits, nodeHits)
+    if not colliders or #colliders == 0 then
+        return
     end
-end
-
-function Cloth:collideSegmentsWithColliders(dt, bodyMesh, parts, limbs)
-    local contacts = 0
-    local maxSlideSpeed = 0
-    local slideX, slideY = 0, 0
     local sr = self.segmentRadius
-    local react = self.reactionForce
-
+    local nr = self.nodeRadius
     for _, link in ipairs(self.links) do
-        link.lastContact = false
         if (not link.broken) and link.collidable then
             local a = link.a
             local b = link.b
-            local segVx = ((a.x - a.oldX) + (b.x - b.oldX)) * 0.5 / dt
-            local segVy = ((a.y - a.oldY) + (b.y - b.oldY)) * 0.5 / dt
+            local prevAx = useIterPrev and a.iterX or nil
+            local prevAy = useIterPrev and a.iterY or nil
+            local prevBx = useIterPrev and b.iterX or nil
+            local prevBy = useIterPrev and b.iterY or nil
 
-            -- 1. Segment vs BodyMesh nodes
-            if bodyMesh and bodyMesh.getNodes then
-                for _, bNode in ipairs(bodyMesh:getNodes()) do
-                    local cx, cy, t = closestPointOnSegment(bNode.x, bNode.y, a.x, a.y, b.x, b.y)
-                    local minDist = bNode.radius + sr
-                    local dx = cx - bNode.x
-                    local dy = cy - bNode.y
-                    local dSq = dx * dx + dy * dy
-                    if dSq < minDist * minDist then
-                        local dist = math.sqrt(dSq)
-                        local nx = (dist > 1e-5) and (dx / dist) or 0
-                        local ny = (dist > 1e-5) and (dy / dist) or -1
-                        local pen = minDist - dist
-                        pushSegmentEndpoints(a, b, t, nx, ny, pen)
-                        contacts = contacts + 1
-                        link.lastContact = true
-
-                        local relVx = segVx - (bNode.vx or 0)
-                        local relVy = segVy - (bNode.vy or 0)
-                        local tangSpeed = math.abs(relVx * (-ny) + relVy * nx)
-                        if tangSpeed > maxSlideSpeed then
-                            maxSlideSpeed = tangSpeed
-                            slideX, slideY = cx, cy
-                        end
-                        if bNode.spring then
-                            bNode.spring:impulse(-nx * pen * react * 6, -ny * pen * react * 6)
-                        end
+            for _, col in ipairs(colliders) do
+                local pushed, nx, ny, pen, hitX, hitY = projectSegmentOutOfCollider(
+                    a, b, prevAx, prevAy, prevBx, prevBy, sr, col
+                )
+                if pushed then
+                    if segHits then
+                        recordSegmentHit(segHits, link, col, nx, ny, pen, hitX, hitY)
                     end
-                end
-            end
-
-            -- 2. Segment vs PartObjects
-            if parts then
-                for _, part in ipairs(parts) do
-                    if part.visible and part.id ~= "capsula_cavidad" then
-                        local hit = false
-                        local pushNx, pushNy, pen, hitT = 0, 0, 0, 0.5
-                        if part.shape == "circle" then
-                            local px, py = part:getWorldPosition()
-                            local cx, cy, t = closestPointOnSegment(px, py, a.x, a.y, b.x, b.y)
-                            local minDist = part.radius * math.max(part.scaleX, part.scaleY) + sr
-                            local dx = cx - px
-                            local dy = cy - py
-                            local dSq = dx * dx + dy * dy
-                            if dSq < minDist * minDist then
-                                local dist = math.sqrt(dSq)
-                                pushNx = (dist > 1e-5) and (dx / dist) or 0
-                                pushNy = (dist > 1e-5) and (dy / dist) or -1
-                                pen = minDist - dist
-                                hitT = t
-                                hit = true
-                            end
-                        else
-                            local mx = (a.x + b.x) * 0.5
-                            local my = (a.y + b.y) * 0.5
-                            local lx, ly = part:worldToLocal(mx, my)
-                            local hw = part.width * 0.5 + sr / math.max(0.1, part.scaleX)
-                            local hh = part.height * 0.5 + sr / math.max(0.1, part.scaleY)
-                            if math.abs(lx) < hw and math.abs(ly) < hh then
-                                local ox = hw - math.abs(lx)
-                                local oy = hh - math.abs(ly)
-                                if ox < oy then
-                                    pushNx = (lx >= 0) and 1 or -1
-                                    pushNy = 0
-                                    pen = ox
-                                else
-                                    pushNx = 0
-                                    pushNy = (ly >= 0) and 1 or -1
-                                    pen = oy
+                    if a.collidable and (not a.pinned) and (not a.snag) then
+                        for _, c2 in ipairs(colliders) do
+                            local pA, pxA, pyA, penA, pnxA, pnyA = projectPointOutOfCollider(a.x, a.y, nr, c2)
+                            if pA then
+                                a.x, a.y = pxA, pyA
+                                a.blocked = true
+                                a.blockNx, a.blockNy = pnxA, pnyA
+                                if nodeHits then
+                                    recordNodeHit(nodeHits, a, c2, pnxA, pnyA, penA)
                                 end
-                                hit = true
-                            end
-                        end
-
-                        if hit then
-                            pushSegmentEndpoints(a, b, hitT, pushNx, pushNy, pen)
-                            contacts = contacts + 1
-                            link.lastContact = true
-                            local spd = math.sqrt(segVx * segVx + segVy * segVy)
-                            if spd > maxSlideSpeed then
-                                maxSlideSpeed = spd
-                                slideX, slideY = (a.x + b.x) * 0.5, (a.y + b.y) * 0.5
-                            end
-                            part:impulse(-pushNx * pen * react * 8, -pushNy * pen * react * 8)
-                            if part.applySoftPressure then
-                                part:applySoftPressure(-pushNx, -pushNy, clamp(pen / 14, 0.2, 1.0))
                             end
                         end
                     end
-                end
-            end
-
-            -- 3. Segment vs Limb collision nodes
-            if limbs then
-                for _, limb in ipairs(limbs) do
-                    if limb and limb.visible and limb.getCollisionNodes then
-                        for _, ln in ipairs(limb:getCollisionNodes()) do
-                            local cx, cy, t = closestPointOnSegment(ln.x, ln.y, a.x, a.y, b.x, b.y)
-                            local minDist = ln.radius + sr
-                            local dx = cx - ln.x
-                            local dy = cy - ln.y
-                            local dSq = dx * dx + dy * dy
-                            if dSq < minDist * minDist then
-                                local dist = math.sqrt(dSq)
-                                local nx = (dist > 1e-5) and (dx / dist) or 0
-                                local ny = (dist > 1e-5) and (dy / dist) or -1
-                                local pen = minDist - dist
-                                pushSegmentEndpoints(a, b, t, nx, ny, pen)
-                                contacts = contacts + 1
-                                link.lastContact = true
-
-                                local spd = math.sqrt((segVx - (ln.vx or 0)) ^ 2 + (segVy - (ln.vy or 0)) ^ 2)
-                                if spd > maxSlideSpeed then
-                                    maxSlideSpeed = spd
-                                    slideX, slideY = cx, cy
+                    if b.collidable and (not b.pinned) and (not b.snag) then
+                        for _, c2 in ipairs(colliders) do
+                            local pB, pxB, pyB, penB, pnxB, pnyB = projectPointOutOfCollider(b.x, b.y, nr, c2)
+                            if pB then
+                                b.x, b.y = pxB, pyB
+                                b.blocked = true
+                                b.blockNx, b.blockNy = pnxB, pnyB
+                                if nodeHits then
+                                    recordNodeHit(nodeHits, b, c2, pnxB, pnyB, penB)
                                 end
-                                limb:impulse(1, (-nx * pen * react) * 0.05, -nx * pen * react * 4, -ny * pen * react * 4)
                             end
                         end
                     end
@@ -1028,190 +1651,141 @@ function Cloth:collideSegmentsWithColliders(dt, bodyMesh, parts, limbs)
             end
         end
     end
-
-    return contacts, maxSlideSpeed, slideX, slideY
 end
 
-function Cloth:collideWithColliders(dt, bodyMesh, parts, limbs)
+function Cloth:solveConstraints(dt, colliders)
+    for iter = 1, self.iterations do
+        self:solveConstraintPass(iter == 1, false)
+        if colliders and #colliders > 0 then
+            self:resolveHardNodeCollisions(colliders, false, nil)
+            self:resolveHardSegmentCollisions(colliders, false, nil, nil)
+        end
+    end
+    local maxStrain = 1.0
+    for _, link in ipairs(self.links) do
+        if not link.broken then
+            local dx = link.b.x - link.a.x
+            local dy = link.b.y - link.a.y
+            local strain = math.sqrt(dx * dx + dy * dy) / link.restLength
+            link.strain = strain
+            if strain > maxStrain then
+                maxStrain = strain
+            end
+        end
+    end
+    self.maxStrain = maxStrain
+end
+
+local function applyBilateralImpulse(col, nx, ny, pen, react, nodeScale, limbScale)
+    if col.sourceType == "body" then
+        if col.ref and col.ref.spring then
+            col.ref.spring:impulse(-nx * pen * react * nodeScale, -ny * pen * react * nodeScale)
+        end
+    elseif col.sourceType == "part" then
+        if col.ref then
+            col.ref:impulse(-nx * pen * react * 10, -ny * pen * react * 10)
+            if col.ref.applySoftPressure then
+                col.ref:applySoftPressure(-nx, -ny, clamp(pen / 14, 0.2, 1.0))
+            end
+        end
+    elseif col.sourceType == "limb" then
+        if col.ref then
+            col.ref:impulse(col.segIdx or 1, (-nx * pen * react) * limbScale, -nx * pen * react * 5, -ny * pen * react * 5)
+        end
+    end
+end
+
+function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits)
     local contacts = 0
     local maxSlideSpeed = 0
     local slideX, slideY = 0, 0
-    local nr = self.nodeRadius
     local react = self.reactionForce
 
-    for _, node in ipairs(self.nodes) do
-        if node.collidable and (not node.pinned) and (not node.snag) then
-            local vx = (node.x - node.oldX) / dt
-            local vy = (node.y - node.oldY) / dt
+    for node, rec in pairs(nodeHits) do
+        contacts = contacts + 1
+        local vx = (node.x - node.oldX) / dt
+        local vy = (node.y - node.oldY) / dt
+        local col = rec.col
+        local nx, ny = rec.nx, rec.ny
+        local pen = math.min(rec.pen, 28)
 
-            -- 1. BodyMesh guide nodes
-            if bodyMesh and bodyMesh.getNodes then
-                for _, bNode in ipairs(bodyMesh:getNodes()) do
-                    local minDist = bNode.radius + nr
-                    local dx = node.x - bNode.x
-                    local dy = node.y - bNode.y
-                    local dSq = dx * dx + dy * dy
-                    if dSq < minDist * minDist then
-                        local dist = math.sqrt(dSq)
-                        local nx, ny = 0, -1
-                        if dist > 1e-5 then
-                            nx, ny = dx / dist, dy / dist
-                        end
-                        local pen = minDist - dist
-                        node.x = node.x + nx * pen
-                        node.y = node.y + ny * pen
-                        contacts = contacts + 1
+        -- Strip remaining inward normal velocity & apply tangential surface friction once per frame
+        local rvx = vx - (col.vx or 0)
+        local rvy = vy - (col.vy or 0)
+        local vn = rvx * nx + rvy * ny
+        if vn < 0 then
+            local corrX = -vn * nx * dt
+            local corrY = -vn * ny * dt
+            node.oldX = node.oldX - corrX
+            node.oldY = node.oldY - corrY
+        end
 
-                        -- Tangential friction & bilateral push onto soft body node
-                        local relVx = vx - (bNode.vx or 0)
-                        local relVy = vy - (bNode.vy or 0)
-                        local tx, ty = -ny, nx
-                        local tangSpeed = math.abs(relVx * tx + relVy * ty)
-                        if tangSpeed > maxSlideSpeed then
-                            maxSlideSpeed = tangSpeed
-                            slideX, slideY = node.x, node.y
-                        end
+        local tx, ty = -ny, nx
+        local tangSpeed = math.abs(rvx * tx + rvy * ty)
+        if tangSpeed > maxSlideSpeed then
+            maxSlideSpeed = tangSpeed
+            slideX, slideY = node.x, node.y
+        end
 
-                        local fric = clamp(1 - (bNode.snagFriction or 0.3) * 0.28, 0.4, 0.98)
-                        node.oldX = node.x - (node.x - node.oldX) * fric
-                        node.oldY = node.y - (node.y - node.oldY) * fric
+        if col.sourceType == "body" then
+            local fric = clamp(1 - (col.snagFriction or 0.3) * 0.28, 0.4, 0.98)
+            node.oldX = node.x - (node.x - node.oldX) * fric
+            node.oldY = node.y - (node.y - node.oldY) * fric
+        end
 
-                        if bNode.spring then
-                            bNode.spring:impulse(-nx * pen * react * 8, -ny * pen * react * 8)
-                        end
+        applyBilateralImpulse(col, nx, ny, pen, react, 8, 0.08)
 
-                        if self.snagEnabled and (not self.grabbedNode) and (bNode.pinCloth or (bNode.snagFriction or 0) >= self.snagFrictionThreshold) then
-                            if self.grabbedNode ~= node and tangSpeed >= 38 and math.random() < 0.08 then
-                                if self:addSnag(node, bNode.id, "body", bNode.x + nx * minDist, bNode.y + ny * minDist,
-                                        self.snagReleaseEffort, nx, ny) then
-                                    node.snag.offsetX = nx * minDist
-                                    node.snag.offsetY = ny * minDist
-                                end
-                            end
-                        end
+        if self.snagEnabled and (not self.grabbedNode) and (not node.snag) then
+            if col.sourceType == "body" then
+                if (col.pinCloth or (col.snagFriction or 0) >= self.snagFrictionThreshold) and tangSpeed >= 38 and math.random() < 0.08 then
+                    local minDist = col.r + self.nodeRadius
+                    if self:addSnag(node, col.id, "body", col.x + nx * minDist, col.y + ny * minDist,
+                            self.snagReleaseEffort, nx, ny) then
+                        node.snag.offsetX = nx * minDist
+                        node.snag.offsetY = ny * minDist
                     end
                 end
-            end
-
-            -- 2. PartObjects (oriented box or circle)
-            if parts then
-                for _, part in ipairs(parts) do
-                    if part.visible and part.id ~= "capsula_cavidad" then
-                        local hit = false
-                        local pushNx, pushNy, pen = 0, 0, 0
-                        if part.shape == "circle" then
-                            local px, py = part:getWorldPosition()
-                            local minDist = part.radius * math.max(part.scaleX, part.scaleY) + nr
-                            local dx = node.x - px
-                            local dy = node.y - py
-                            local dSq = dx * dx + dy * dy
-                            if dSq < minDist * minDist then
-                                local dist = math.sqrt(dSq)
-                                pushNx = (dist > 1e-5) and (dx / dist) or 0
-                                pushNy = (dist > 1e-5) and (dy / dist) or -1
-                                pen = minDist - dist
-                                node.x = node.x + pushNx * pen
-                                node.y = node.y + pushNy * pen
-                                hit = true
-                            end
-                        else
-                            local lx, ly = part:worldToLocal(node.x, node.y)
-                            local hw = part.width * 0.5 + nr / math.max(0.1, part.scaleX)
-                            local hh = part.height * 0.5 + nr / math.max(0.1, part.scaleY)
-                            if math.abs(lx) < hw and math.abs(ly) < hh then
-                                local ox = hw - math.abs(lx)
-                                local oy = hh - math.abs(ly)
-                                local nlx, nly = lx, ly
-                                if ox < oy then
-                                    nlx = (lx >= 0) and hw or -hw
-                                    pushNx = (lx >= 0) and 1 or -1
-                                    pushNy = 0
-                                    pen = ox
-                                else
-                                    nly = (ly >= 0) and hh or -hh
-                                    pushNx = 0
-                                    pushNy = (ly >= 0) and 1 or -1
-                                    pen = oy
-                                end
-                                node.x, node.y = part:localToWorld(nlx, nly)
-                                hit = true
-                            end
-                        end
-
-                        if hit then
-                            contacts = contacts + 1
-                            local spd = math.sqrt(vx * vx + vy * vy)
-                            if spd > maxSlideSpeed then
-                                maxSlideSpeed = spd
-                                slideX, slideY = node.x, node.y
-                            end
-                            part:impulse(-pushNx * pen * react * 12, -pushNy * pen * react * 12)
-                            if part.applySoftPressure then
-                                part:applySoftPressure(-pushNx, -pushNy, clamp(pen / 14, 0.2, 1.0))
-                            end
-
-                            if self.snagEnabled and (not self.grabbedNode) and spd >= 45 and math.random() < 0.06 then
-                                local px, py = part:getWorldPosition()
-                                if self:addSnag(node, part.id, "part", node.x, node.y, self.snagReleaseEffort * 0.9, pushNx, pushNy) then
-                                    node.snag.offsetX = node.x - px
-                                    node.snag.offsetY = node.y - py
-                                end
-                            end
-                        end
+            elseif col.sourceType == "part" then
+                local spd = math.sqrt(vx * vx + vy * vy)
+                if spd >= 45 and math.random() < 0.06 then
+                    local px, py = col.ref:getWorldPosition()
+                    if self:addSnag(node, col.id, "part", node.x, node.y, self.snagReleaseEffort * 0.9, nx, ny) then
+                        node.snag.offsetX = node.x - px
+                        node.snag.offsetY = node.y - py
                     end
                 end
-            end
-
-            -- 3. Articulated Limbs (capsules)
-            if limbs then
-                for _, limb in ipairs(limbs) do
-                    if limb and limb.visible and limb.getCollisionCapsules then
-                        for segIdx, cap in ipairs(limb:getCollisionCapsules()) do
-                            local cx, cy = closestPointOnSegment(node.x, node.y, cap.x1, cap.y1, cap.x2, cap.y2)
-                            local minDist = cap.radius + nr
-                            local dx = node.x - cx
-                            local dy = node.y - cy
-                            local dSq = dx * dx + dy * dy
-                            if dSq < minDist * minDist then
-                                local dist = math.sqrt(dSq)
-                                local nx = (dist > 1e-5) and (dx / dist) or 0
-                                local ny = (dist > 1e-5) and (dy / dist) or -1
-                                local pen = minDist - dist
-                                node.x = node.x + nx * pen
-                                node.y = node.y + ny * pen
-                                contacts = contacts + 1
-
-                                local relVx = vx - (cap.vx or 0)
-                                local relVy = vy - (cap.vy or 0)
-                                local spd = math.sqrt(relVx * relVx + relVy * relVy)
-                                if spd > maxSlideSpeed then
-                                    maxSlideSpeed = spd
-                                    slideX, slideY = node.x, node.y
-                                end
-
-                                limb:impulse(segIdx, (-nx * pen * react) * 0.08, -nx * pen * react * 6, -ny * pen * react * 6)
-
-                                if self.snagEnabled and (not self.grabbedNode) and spd >= 42 and math.random() < 0.07 then
-                                    local pivotId = limb.id .. "_pivot_" .. tostring(segIdx)
-                                    local px, py = cap.x1, cap.y1
-                                    if self:addSnag(node, pivotId, "limb", node.x, node.y, self.snagReleaseEffort * 0.85, nx, ny) then
-                                        node.snag.offsetX = node.x - px
-                                        node.snag.offsetY = node.y - py
-                                    end
-                                end
-                            end
-                        end
+            elseif col.sourceType == "limb" then
+                if tangSpeed >= 42 and math.random() < 0.07 then
+                    if self:addSnag(node, col.id, "limb", node.x, node.y, self.snagReleaseEffort * 0.85, nx, ny) then
+                        node.snag.offsetX = node.x - col.x1
+                        node.snag.offsetY = node.y - col.y1
                     end
                 end
             end
         end
     end
 
-    local segContacts, segMaxSlide, segSlideX, segSlideY = self:collideSegmentsWithColliders(dt, bodyMesh, parts, limbs)
-    contacts = contacts + segContacts
-    if segMaxSlide > maxSlideSpeed then
-        maxSlideSpeed = segMaxSlide
-        slideX, slideY = segSlideX, segSlideY
+    for _, link in ipairs(self.links) do
+        link.lastContact = false
+    end
+
+    for link, rec in pairs(segHits) do
+        if not link.broken then
+            link.lastContact = true
+            contacts = contacts + 1
+            local col = rec.col
+            local pen = math.min(rec.pen, 28)
+            local segVx = ((link.a.x - link.a.oldX) + (link.b.x - link.b.oldX)) * 0.5 / dt
+            local segVy = ((link.a.y - link.a.oldY) + (link.b.y - link.b.oldY)) * 0.5 / dt
+            local rvx = segVx - (col.vx or 0)
+            local rvy = segVy - (col.vy or 0)
+            local tangSpeed = math.abs(rvx * (-rec.ny) + rvy * rec.nx)
+            if tangSpeed > maxSlideSpeed then
+                maxSlideSpeed = tangSpeed
+                slideX, slideY = rec.hitX, rec.hitY
+            end
+            applyBilateralImpulse(col, rec.nx, rec.ny, pen, react, 6, 0.05)
+        end
     end
 
     self.contactCount = contacts
@@ -1245,6 +1819,15 @@ function Cloth:collideWithColliders(dt, bodyMesh, parts, limbs)
     end
 end
 
+function Cloth:collideWithColliders(dt, bodyMesh, parts, limbs)
+    local colliders = buildColliders(bodyMesh, parts, limbs)
+    local nodeHits = {}
+    local segHits = {}
+    self:resolveHardNodeCollisions(colliders, false, nodeHits)
+    self:resolveHardSegmentCollisions(colliders, false, segHits, nodeHits)
+    self:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits)
+end
+
 function Cloth:update(dt, ctx)
     local clamped = math.min(dt or 0, 0.05)
     if clamped <= 0 then
@@ -1273,28 +1856,162 @@ function Cloth:update(dt, ctx)
         end
     end
 
-    local hand = ctx.hand
-    local canGrab = (ctx.canGrab ~= false)
-    self:updateHandGrab(hand, canGrab)
+    local colliders = buildColliders(ctx.bodyMesh, ctx.parts, ctx.limbs)
+    local nodeHits = {}
+    local segHits = {}
+
+    for _, node in ipairs(self.nodes) do
+        node.blocked = false
+        node.blockNx = 0
+        node.blockNy = 0
+        -- Sweep external displacement (e.g. pullNode) against colliders before Verlet step
+        if node.collidable and (not node.pinned) and (not node.snag) then
+            if (node.x - node.safeX) ^ 2 + (node.y - node.safeY) ^ 2 > 1e-4 then
+                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen = sweepNodeMove(
+                    node.safeX, node.safeY, node.x, node.y, self.nodeRadius, colliders
+                )
+                node.x, node.y = nxPos, nyPos
+                node.blocked = blocked
+                node.blockNx, node.blockNy = bnx, bny
+                if blocked and hitCol then
+                    recordNodeHit(nodeHits, node, hitCol, bnx, bny, math.max(0.5, pen))
+                end
+            end
+        end
+    end
 
     -- Verlet integration (sin gravedad: la tela conserva su posición al soltarse)
     local damp = self.damping
     local maxStep = 28
-
     for _, node in ipairs(self.nodes) do
         if (not node.pinned) and (not node.snag) then
             local vx = clamp((node.x - node.oldX) * damp, -maxStep, maxStep)
             local vy = clamp((node.y - node.oldY) * damp, -maxStep, maxStep)
-            node.oldX = node.x
-            node.oldY = node.y
-            node.x = node.x + vx
-            node.y = node.y + vy
+            local prevX, prevY = node.x, node.y
+            local nextX, nextY = prevX + vx, prevY + vy
+            node.oldX = prevX
+            node.oldY = prevY
+            if node.collidable and #colliders > 0 then
+                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen = sweepNodeMove(
+                    prevX, prevY, nextX, nextY, self.nodeRadius, colliders
+                )
+                node.x, node.y = nxPos, nyPos
+                node.blocked = blocked
+                node.blockNx, node.blockNy = bnx, bny
+                if blocked and hitCol then
+                    recordNodeHit(nodeHits, node, hitCol, bnx, bny, math.max(0.5, pen))
+                end
+            else
+                node.x, node.y = nextX, nextY
+            end
         end
     end
 
-    self:updateSnags(clamped, hand, ctx.bodyMesh, ctx.parts, ctx.limbs)
-    self:solveConstraints(clamped)
-    self:collideWithColliders(clamped, ctx.bodyMesh, ctx.parts, ctx.limbs)
+    local hand = ctx.hand
+    local canGrab = (ctx.canGrab ~= false)
+    local grabActive, grabX, grabY, grabGrip = self:acquireHandGrab(hand, canGrab)
+
+    local subSteps = 1
+    if grabActive and self.grabbedNode and (not self.grabbedNode.snag) and grabX and grabY then
+        local gdx = grabX - self.grabbedNode.x
+        local gdy = grabY - self.grabbedNode.y
+        local pullDist = math.sqrt(gdx * gdx + gdy * gdy)
+        subSteps = clamp(math.ceil(pullDist / 18), 1, 8)
+    end
+
+    local stepMainGrip = grabActive and (1 - (1 - grabGrip) ^ (1 / subSteps)) or 0
+    local stepClusterGrip = grabActive and (1 - (1 - grabGrip * 0.28) ^ (1 / subSteps)) or 0
+    local subDt = clamped / subSteps
+
+    for s = 1, subSteps do
+        if grabActive then
+            self:applyHandGrabStep(grabX, grabY, stepMainGrip, stepClusterGrip, colliders, nodeHits)
+        end
+
+        self:updateSnags(subDt, hand, ctx.bodyMesh, ctx.parts, ctx.limbs)
+
+        local stepIters = (s == subSteps) and self.iterations or math.max(3, math.ceil(self.iterations / subSteps))
+        for iter = 1, stepIters do
+            for _, node in ipairs(self.nodes) do
+                if node.snag then
+                    node.x = node.snag.anchorX
+                    node.y = node.snag.anchorY
+                end
+                node.iterX = node.x
+                node.iterY = node.y
+            end
+
+            self:solveConstraintPass(iter == 1, false)
+            self:resolveHardNodeCollisions(colliders, true, nodeHits)
+            self:resolveHardSegmentCollisions(colliders, true, segHits, nodeHits)
+        end
+    end
+
+    -- Post-substep finalization: tear breakable over-strained links OR cap unbreakable stretch without pulling into colliders
+    if self.breakable and (self.drapeSettleTime <= 0) then
+        for _, link in ipairs(self.links) do
+            if not link.broken then
+                local dx = link.b.x - link.a.x
+                local dy = link.b.y - link.a.y
+                local strain = math.sqrt(dx * dx + dy * dy) / link.restLength
+                link.strain = strain
+                if strain >= self.tearThreshold then
+                    self:tearLink(link, strain)
+                end
+            end
+        end
+    elseif not self.breakable then
+        for _ = 1, 4 do
+            for _, node in ipairs(self.nodes) do
+                if node.snag then
+                    node.x = node.snag.anchorX
+                    node.y = node.snag.anchorY
+                end
+                node.iterX = node.x
+                node.iterY = node.y
+            end
+            self:solveConstraintPass(false, true)
+            self:resolveHardNodeCollisions(colliders, true, nodeHits)
+            self:resolveHardSegmentCollisions(colliders, true, segHits, nodeHits)
+        end
+    end
+
+    -- Final pure hard collision lock (zero constraint displacement afterward -> zero penetration guaranteed)
+    for _ = 1, 2 do
+        self:resolveHardNodeCollisions(colliders, false, nodeHits)
+        self:resolveHardSegmentCollisions(colliders, false, segHits, nodeHits)
+    end
+
+    local maxStrain = 1.0
+    for _, link in ipairs(self.links) do
+        if not link.broken then
+            local dx = link.b.x - link.a.x
+            local dy = link.b.y - link.a.y
+            local strain = math.sqrt(dx * dx + dy * dy) / link.restLength
+            link.strain = strain
+            if strain > maxStrain then
+                maxStrain = strain
+            end
+        end
+    end
+    self.maxStrain = maxStrain
+
+    if maxStrain >= self.stretchThreshold and (self.elapsedTime - self.lastStretchTime) >= 0.25 then
+        self.lastStretchTime = self.elapsedTime
+        local cx, cy = self:getCentroid()
+        self:fireCallback("onStretch", {
+            strain = maxStrain,
+            x = cx,
+            y = cy
+        })
+    end
+
+    self:finalizeContactsAndReactions(clamped, ctx.bodyMesh, nodeHits, segHits)
+
+    for _, node in ipairs(self.nodes) do
+        node.safeX = node.x
+        node.safeY = node.y
+    end
 end
 
 function Cloth.updateAll(cloths, dt, ctx)
@@ -1305,7 +2022,6 @@ function Cloth.updateAll(cloths, dt, ctx)
     local hand = ctx.hand
     local grabbedIdx = nil
 
-    -- Topmost visible cloth already grabbed or closest under active hand keeps grab exclusivity
     local sorted = {}
     for i, c in ipairs(cloths) do
         sorted[i] = c
@@ -1343,7 +2059,7 @@ end
 function Cloth:ensureMesh(drawable)
     local verts = {}
     local col = self.color
-    local r, g, b, a = col[1], col[2], col[3], col[4] or 0.92
+    local a = col[4] or 0.92
 
     for _, q in ipairs(self.quadLinks) do
         local intact = (not q.topLink.broken)
@@ -1352,11 +2068,9 @@ function Cloth:ensureMesh(drawable)
             and (not q.rightLink.broken)
         if intact then
             local tl, tr, bl, br = q.tl, q.tr, q.bl, q.br
-            -- Triangle 1: tl, tr, br
             verts[#verts + 1] = { tl.x, tl.y, tl.u, tl.v, 1, 1, 1, a }
             verts[#verts + 1] = { tr.x, tr.y, tr.u, tr.v, 1, 1, 1, a }
             verts[#verts + 1] = { br.x, br.y, br.u, br.v, 1, 1, 1, a }
-            -- Triangle 2: tl, br, bl
             verts[#verts + 1] = { tl.x, tl.y, tl.u, tl.v, 1, 1, 1, a }
             verts[#verts + 1] = { br.x, br.y, br.u, br.v, 1, 1, 1, a }
             verts[#verts + 1] = { bl.x, bl.y, bl.u, bl.v, 1, 1, 1, a }
@@ -1403,7 +2117,6 @@ function Cloth:draw(debugMode)
         end
     end
 
-    -- Subtle structural seam lines (visualizing stretch, tears, and collidable edges in debug)
     love.graphics.setLineWidth(1.3)
     for _, link in ipairs(self.links) do
         if (not link.broken) and link.kind == "struct" then
@@ -1427,7 +2140,6 @@ function Cloth:draw(debugMode)
         end
     end
 
-    -- Snag pin indicators (always visible subtly when snagged)
     for _, node in ipairs(self.nodes) do
         if node.snag then
             love.graphics.setColor(1.0, 0.72, 0.28, 0.92)
