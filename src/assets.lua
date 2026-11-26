@@ -24,7 +24,8 @@ local function makePlaceholderKey(key, w, h, opts)
     local shape = (opts and opts.shape) or "rect"
     local mood = (opts and opts.mood) or "none"
     local bg = (opts and opts.bgTag) or "default"
-    return string.format("%s|%dx%d|%s|%s|%s", tostring(key), w, h, shape, mood, bg)
+    local side = (opts and opts.sideTag) or "none"
+    return string.format("%s|%dx%d|%s|%s|%s|%s", tostring(key), w, h, shape, mood, bg, side)
 end
 
 local function drawFaceGlyph(w, h, mood, accent)
@@ -175,6 +176,110 @@ local function createPlaceholderCanvas(key, w, h, opts)
         love.graphics.line(pad, pad + coverH, cx - archRx * 0.92, pad + coverH)
         love.graphics.line(cx + archRx * 0.92, pad + coverH, w - pad, pad + coverH)
         love.graphics.arc("line", "open", cx, archY + archRy * 0.72, archRx * 0.92, math.pi, math.pi * 2)
+    elseif shape == "limb_segment" then
+        local cx = w * 0.5
+        local topY = 10
+        local botY = math.max(topY + 16, h - 10)
+        local span = botY - topY
+        local sideA = opts.sideAScale or 1.3
+        local sideB = opts.sideBScale or 0.9
+        local baseHalf = math.min(w * 0.24, 24)
+        local rTopA = baseHalf * sideA * 0.75
+        local rMidA = baseHalf * sideA * 1.10
+        local rBotA = baseHalf * sideA * 0.58
+        local rTopB = baseHalf * sideB * 0.72
+        local rMidB = baseHalf * sideB * 1.02
+        local rBotB = baseHalf * sideB * 0.56
+
+        local poly = {
+            cx - rTopB, topY + span * 0.08,
+            cx, topY,
+            cx + rTopA, topY + span * 0.08,
+            cx + rMidA, topY + span * 0.42,
+            cx + rBotA, botY - span * 0.12,
+            cx, botY,
+            cx - rBotB, botY - span * 0.12,
+            cx - rMidB, topY + span * 0.42
+        }
+
+        love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or 0.94)
+        love.graphics.polygon("fill", poly)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.18)
+        love.graphics.ellipse("fill", cx + (rMidA - rMidB) * 0.25, topY + span * 0.42, (rMidA + rMidB) * 0.34, span * 0.28)
+        love.graphics.setColor(border[1], border[2], border[3], border[4] or 0.95)
+        love.graphics.setLineWidth(2.2)
+        love.graphics.polygon("line", poly)
+
+        -- Subtle bone centerline & pivot caps
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.45)
+        love.graphics.setLineWidth(1.6)
+        love.graphics.line(cx, topY + 6, cx, botY - 6)
+        love.graphics.circle("line", cx, topY + 4, 5)
+        love.graphics.circle("line", cx, botY - 4, 4.5)
+    elseif shape == "limb_smear" then
+        local cx = w * 0.5
+        local cy = h * 0.5
+        local rx = w * 0.44
+        local ry = h * 0.42
+
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.22)
+        love.graphics.ellipse("fill", cx, cy, rx, ry)
+        love.graphics.setColor(bg[1], bg[2], bg[3], 0.65)
+        love.graphics.arc("fill", "pie", cx - rx * 0.12, cy, rx * 0.92, -0.45 * math.pi, 0.45 * math.pi)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.88)
+        love.graphics.setLineWidth(3.2)
+        love.graphics.arc("line", "open", cx - rx * 0.18, cy, rx * 0.88, -0.42 * math.pi, 0.42 * math.pi)
+        love.graphics.setLineWidth(2.2)
+        love.graphics.arc("line", "open", cx, cy, rx * 0.66, -0.38 * math.pi, 0.38 * math.pi)
+        love.graphics.setColor(1, 1, 1, 0.72)
+        love.graphics.line(cx - rx * 0.65, cy - ry * 0.48, cx + rx * 0.62, cy - ry * 0.30)
+        love.graphics.line(cx - rx * 0.70, cy + ry * 0.42, cx + rx * 0.58, cy + ry * 0.28)
+    elseif shape == "body_mesh" then
+        local cx = w * 0.5
+        local poly = {
+            cx - w * 0.18, h * 0.08,
+            cx + w * 0.18, h * 0.08,
+            cx + w * 0.40, h * 0.24,
+            cx + w * 0.33, h * 0.52,
+            cx + w * 0.43, h * 0.76,
+            cx + w * 0.22, h * 0.92,
+            cx - w * 0.22, h * 0.92,
+            cx - w * 0.43, h * 0.76,
+            cx - w * 0.33, h * 0.52,
+            cx - w * 0.40, h * 0.24
+        }
+        love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or 0.92)
+        love.graphics.polygon("fill", poly)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.15)
+        love.graphics.ellipse("fill", cx, h * 0.38, w * 0.24, h * 0.20)
+        love.graphics.setColor(border[1], border[2], border[3], border[4] or 0.90)
+        love.graphics.setLineWidth(2.2)
+        love.graphics.polygon("line", poly)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.45)
+        love.graphics.setLineWidth(1.5)
+        love.graphics.line(cx, h * 0.14, cx, h * 0.86)
+        love.graphics.line(cx - w * 0.24, h * 0.52, cx + w * 0.24, h * 0.52)
+    elseif shape == "cloth_fabric" then
+        local radius = 8
+        love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or 0.92)
+        love.graphics.rectangle("fill", pad, pad, w - pad * 2, h - pad * 2, radius, radius)
+
+        -- Subtle woven grid & diagonal thread pattern
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.18)
+        love.graphics.setLineWidth(1)
+        for gx = pad + 10, w - pad - 10, 14 do
+            love.graphics.line(gx, pad + 4, gx, h - pad - 4)
+        end
+        for gy = pad + 10, h - pad - 10, 14 do
+            love.graphics.line(pad + 4, gy, w - pad - 4, gy)
+        end
+
+        -- Top trim & stitched hem border
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.34)
+        love.graphics.rectangle("fill", pad + 2, pad + 2, w - (pad + 2) * 2, 12, 4, 4)
+        love.graphics.setColor(border[1], border[2], border[3], border[4] or 0.94)
+        love.graphics.setLineWidth(2.2)
+        love.graphics.rectangle("line", pad, pad, w - pad * 2, h - pad * 2, radius, radius)
     else
         local radius = (shape == "rounded") and math.min(14, math.min(w, h) * 0.18) or 0
         love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or 0.95)
@@ -189,8 +294,8 @@ local function createPlaceholderCanvas(key, w, h, opts)
     -- Draw sprite key label cleanly at bottom, top, or center
     love.graphics.setFont(w >= 110 and cachedFont13 or cachedFont11)
     local labelY = h * 0.5 - 7
-    if shape == "face" or shape == "cavity_back" then
-        labelY = h - 20
+    if shape == "face" or shape == "cavity_back" or shape == "body_mesh" or shape == "cloth_fabric" then
+        labelY = h - 22
     elseif shape == "cavity_front" then
         labelY = 8
     end

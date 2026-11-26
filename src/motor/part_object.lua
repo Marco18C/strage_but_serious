@@ -74,12 +74,33 @@ function PartObject.new(opts)
         borderColor = opts.borderColor or { 0.48, 0.76, 0.98, 0.95 },
         accentColor = opts.accentColor or { 0.62, 0.88, 1.0, 0.90 },
         dragResponse = opts.dragResponse or 0.25,
+        softness = math.max(0, opts.softness or opts.cushion or 0),
+        pressureActiveThisFrame = false,
         attachMode = opts.attachMode or "free",
         parentPartId = opts.parentPartId or nil,
         followFactor = (opts.followFactor ~= nil) and opts.followFactor or 1.0,
         anchorRefX = opts.anchorRefX,
         anchorRefY = opts.anchorRefY,
         subRegions = {},
+        deformSpring = Spring.new({
+            x = 0,
+            y = 0,
+            targetX = 0,
+            targetY = 0,
+            k = 190,
+            damping = 16,
+            mass = 1.0,
+            maxOffset = 26
+        }),
+        compressSpring = Spring.new1D({
+            value = 0,
+            target = 0,
+            k = 200,
+            damping = 16,
+            mass = 1.0,
+            minValue = 0,
+            maxValue = 1.5
+        }),
         spring = Spring.new({
             x = startX,
             y = startY,
@@ -312,6 +333,8 @@ function PartObject:addSubRegion(def)
         minLockFingers = def.minLockFingers or 1,
         blockLateralExit = (def.blockLateralExit ~= false),
         constrainEntry = (def.constrainEntry ~= false),
+        softness = (def.softness ~= nil) and math.max(0, def.softness)
+            or ((def.cushion ~= nil) and math.max(0, def.cushion) or nil),
         color = def.color or nil,
         borderColor = def.borderColor or nil
     }
@@ -513,13 +536,63 @@ function PartObject:getCavityDepth(wx, wy, subRegion)
     return clamp((rel + halfLen) / (2 * halfLen), 0, 1)
 end
 
+function PartObject:setSoftness(value, subRegionId)
+    local s = math.max(0, value or 0)
+    if subRegionId then
+        local sr = self:getSubRegion(subRegionId)
+        if sr then
+            sr.softness = s
+        end
+    else
+        self.softness = s
+    end
+    return self
+end
+
+function PartObject:getSoftness(subRegionId)
+    if subRegionId then
+        local sr = self:getSubRegion(subRegionId)
+        if sr and sr.softness ~= nil then
+            return sr.softness
+        end
+    end
+    return self.softness or 0
+end
+
+function PartObject:applySoftPressure(dirX, dirY, intensity, subRegionId)
+    local s = self:getSoftness(subRegionId)
+    if s <= 0.001 then
+        self.compressSpring:setTarget(0)
+        self.deformSpring:setTarget(0, 0)
+        return 0
+    end
+
+    local inten = math.max(0, intensity or 0)
+    local effK = clamp(240 - s * 75, 70, 240)
+    local effDamp = clamp(18 - s * 4, 8, 20)
+    self.compressSpring:setParams(effK, effDamp, 1.0)
+    self.deformSpring:setParams(effK, effDamp, 1.0)
+
+    local targetComp = clamp(inten * s * 0.45, 0, 1.0)
+    local shiftMag = clamp(inten * s * 16, 0, 24)
+    self.compressSpring:setTarget(targetComp)
+    self.deformSpring:setTarget((dirX or 0) * shiftMag, (dirY or 0) * shiftMag)
+    self.pressureActiveThisFrame = true
+    return s
+end
+
+function PartObject:getCompression()
+    local dx, dy = self.deformSpring:getPosition()
+    return self.compressSpring:getValue(), dx, dy
+end
+
 function PartObject:constrainPointInCavity(wx, wy, subRegion)
     local sr = subRegion
     if type(subRegion) == "string" then
         sr = self:getSubRegion(subRegion)
     end
     if not sr then
-        return false, wx, wy, false, 0, 0, 0
+        return false, wx, wy, false, 0, 0, 0, 0
     end
 
     local ax, ay, vx, vy, halfLen, maxProj, maxLat = getCavityFrame(sr)
@@ -530,14 +603,24 @@ function PartObject:constrainPointInCavity(wx, wy, subRegion)
     local lat = dx * vx + dy * vy
 
     if proj < (-halfLen - (sr.exitMargin or 10)) then
-        return false, wx, wy, false, 0, 0, 0
+        return false, wx, wy, false, 0, 0, 0, 0
     end
+
+    local softness = self:getSoftness(sr.id)
+    local maxGive = (softness > 0.001) and (16 * clamp(softness, 0, 1.5)) or 0
+    local cushionYield = 0
 
     local hitDepthStop = false
     local depthExcess = 0
     if proj > maxProj then
         depthExcess = proj - maxProj
-        proj = maxProj
+        if maxGive > 0 then
+            local give = maxGive * (1 - math.exp(-depthExcess / math.max(6, maxGive)))
+            proj = maxProj + give
+            cushionYield = cushionYield + give
+        else
+            proj = maxProj
+        end
         hitDepthStop = true
     end
 
@@ -546,11 +629,23 @@ function PartObject:constrainPointInCavity(wx, wy, subRegion)
     if sr.blockLateralExit then
         if lat < -maxLat then
             latExcess = lat + maxLat
-            lat = -maxLat
+            if maxGive > 0 then
+                local give = maxGive * 0.65 * (1 - math.exp(-math.abs(latExcess) / math.max(5, maxGive)))
+                lat = -maxLat - give
+                cushionYield = cushionYield + give
+            else
+                lat = -maxLat
+            end
             hitSideWall = -1
         elseif lat > maxLat then
             latExcess = lat - maxLat
-            lat = maxLat
+            if maxGive > 0 then
+                local give = maxGive * 0.65 * (1 - math.exp(-math.abs(latExcess) / math.max(5, maxGive)))
+                lat = maxLat + give
+                cushionYield = cushionYield + give
+            else
+                lat = maxLat
+            end
             hitSideWall = 1
         end
     end
@@ -558,7 +653,7 @@ function PartObject:constrainPointInCavity(wx, wy, subRegion)
     local clampedLx = sr.offsetX + ax * proj + vx * lat
     local clampedLy = sr.offsetY + ay * proj + vy * lat
     local clampedWx, clampedWy = self:localToWorld(clampedLx, clampedLy)
-    return true, clampedWx, clampedWy, hitDepthStop, hitSideWall, depthExcess, latExcess
+    return true, clampedWx, clampedWy, hitDepthStop, hitSideWall, depthExcess, latExcess, cushionYield
 end
 
 function PartObject:segmentCrossesCavityEntry(x1, y1, x2, y2, subRegion)
@@ -623,6 +718,14 @@ function PartObject:update(dt, entity)
     local tx, ty = self:resolveTarget(entity)
     self.spring:setTarget(tx, ty)
     self.spring:update(dt)
+
+    if not self.pressureActiveThisFrame then
+        self.compressSpring:setTarget(0)
+        self.deformSpring:setTarget(0, 0)
+    end
+    self.pressureActiveThisFrame = false
+    self.compressSpring:update(dt)
+    self.deformSpring:update(dt)
 end
 
 local function drawSubRegion(sr)
@@ -740,10 +843,14 @@ function PartObject:draw(debugMode, entity)
         end
     end
 
+    local comp, deformX, deformY = self:getCompression()
+    local drawScaleX = self.scaleX * (1 + comp * 0.11)
+    local drawScaleY = self.scaleY * (1 - comp * 0.08)
+
     love.graphics.push()
-    love.graphics.translate(px, py)
+    love.graphics.translate(px + deformX, py + deformY)
     love.graphics.rotate(self.rotation)
-    love.graphics.scale(self.scaleX, self.scaleY)
+    love.graphics.scale(drawScaleX, drawScaleY)
 
     -- Draw sprite or procedural body
     if self.spriteKey then
@@ -839,10 +946,14 @@ function PartObject:drawOverlay(debugMode)
     end
 
     local px, py = self:getWorldPosition()
+    local comp, deformX, deformY = self:getCompression()
+    local drawScaleX = self.scaleX * (1 + comp * 0.11)
+    local drawScaleY = self.scaleY * (1 - comp * 0.08)
+
     love.graphics.push()
-    love.graphics.translate(px, py)
+    love.graphics.translate(px + deformX, py + deformY)
     love.graphics.rotate(self.rotation)
-    love.graphics.scale(self.scaleX, self.scaleY)
+    love.graphics.scale(drawScaleX, drawScaleY)
 
     drawFrontTexture(self)
 

@@ -90,6 +90,16 @@ function Subtitles:clear()
     return self
 end
 
+function Subtitles:setFingerHintLabel(label)
+    for _, hint in ipairs(self.hints) do
+        if hint.id == "fingers" then
+            hint.keyLabel = label or "Q W E R T"
+            break
+        end
+    end
+    return self
+end
+
 function Subtitles:notifyControlUsed(id)
     for _, hint in ipairs(self.hints) do
         if hint.id == id and not hint.used then

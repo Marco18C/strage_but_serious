@@ -33,6 +33,28 @@ local function clamp(v, lo, hi)
     return v
 end
 
+local function formatShortLabel(token)
+    local s = tostring(token or "")
+    local btn = s:match("^mouse(%d+)$")
+    if btn then
+        return "M" .. btn
+    end
+    if #s == 1 then
+        return string.upper(s)
+    end
+    local map = {
+        lshift = "LSH",
+        rshift = "RSH",
+        lctrl = "LCT",
+        rctrl = "RCT",
+        lalt = "LAL",
+        ralt = "RAL",
+        tab = "TAB",
+        ["return"] = "ENT"
+    }
+    return map[s] or string.upper(string.sub(s, 1, 3))
+end
+
 local function normalizeList(list)
     local out = {}
     for _, v in ipairs(list) do
@@ -93,7 +115,7 @@ function Hand.new(opts)
         }
     end
 
-    return setmetatable({
+    local self = setmetatable({
         x = startX,
         y = startY,
         rawX = startX,
@@ -131,8 +153,12 @@ function Hand.new(opts)
         contactTime = 0,
         fingers = fingers,
         fingerOrder = FINGER_ORDER,
+        fingerBindings = {},
+        inputToFinger = {},
         mouseButtonHeld = false
     }, Hand)
+    self:setFingerBindings(opts.fingerBindings or FINGER_ORDER)
+    return self
 end
 
 function Hand:setPosition(vx, vy)
@@ -195,13 +221,62 @@ function Hand:getVelocity()
     return self.vx, self.vy, self.speed
 end
 
+function Hand:setFingerBindings(list)
+    local bindings = list or FINGER_ORDER
+    self.fingerBindings = {}
+    self.inputToFinger = {}
+
+    for idx, canonicalId in ipairs(self.fingerOrder) do
+        local token = bindings[idx] or canonicalId
+        self.fingerBindings[canonicalId] = token
+        self.inputToFinger[token] = canonicalId
+        local f = self.fingers[canonicalId]
+        if f then
+            f.label = formatShortLabel(token)
+            f.held = false
+            f.active = false
+            f.spring:setTarget(0)
+        end
+    end
+    return self
+end
+
+function Hand:getFingerBindings()
+    local out = {}
+    for _, canonicalId in ipairs(self.fingerOrder) do
+        out[#out + 1] = self.fingerBindings[canonicalId] or canonicalId
+    end
+    return out
+end
+
+function Hand:getFingerDisplayLabels()
+    local out = {}
+    for _, canonicalId in ipairs(self.fingerOrder) do
+        local f = self.fingers[canonicalId]
+        out[#out + 1] = f and f.label or string.upper(canonicalId)
+    end
+    return out
+end
+
+function Hand:getActiveBoundInputs()
+    local out = {}
+    for _, canonicalId in ipairs(self.fingerOrder) do
+        local f = self.fingers[canonicalId]
+        if f and f.active then
+            out[#out + 1] = f.label
+        end
+    end
+    return out
+end
+
 function Hand:keypressed(key)
     if key == "space" then
         self.spaceHeld = true
         self.zSpring:setTarget(1)
         return true
     end
-    local f = self.fingers[key]
+    local fingerId = self.inputToFinger[key] or (self.fingers[key] and not self.fingerBindings[key] and key) or nil
+    local f = fingerId and self.fingers[fingerId] or nil
     if f then
         f.held = true
         f.spring:setTarget(1)
@@ -216,7 +291,8 @@ function Hand:keyreleased(key)
         self.zSpring:setTarget(0)
         return true
     end
-    local f = self.fingers[key]
+    local fingerId = self.inputToFinger[key] or (self.fingers[key] and not self.fingerBindings[key] and key) or nil
+    local f = fingerId and self.fingers[fingerId] or nil
     if f then
         f.held = false
         f.spring:setTarget(0)
@@ -232,6 +308,15 @@ function Hand:mousepressed(vx, vy, button)
     if button == 1 then
         self.mouseButtonHeld = true
     end
+    local token = "mouse" .. tostring(button)
+    local fingerId = self.inputToFinger[token]
+    local f = fingerId and self.fingers[fingerId] or nil
+    if f then
+        f.held = true
+        f.spring:setTarget(1)
+        return true
+    end
+    return false
 end
 
 function Hand:mousereleased(vx, vy, button)
@@ -241,6 +326,15 @@ function Hand:mousereleased(vx, vy, button)
     if button == 1 then
         self.mouseButtonHeld = false
     end
+    local token = "mouse" .. tostring(button)
+    local fingerId = self.inputToFinger[token]
+    local f = fingerId and self.fingers[fingerId] or nil
+    if f then
+        f.held = false
+        f.spring:setTarget(0)
+        return true
+    end
+    return false
 end
 
 function Hand:updateControls(dt)
@@ -333,6 +427,9 @@ end
 
 function Hand:isFingerActive(key)
     local f = self.fingers[key]
+    if not f and self.inputToFinger[key] then
+        f = self.fingers[self.inputToFinger[key]]
+    end
     return f ~= nil and f.active
 end
 

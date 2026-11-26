@@ -1,4 +1,5 @@
 local SceneDemo = require("src.scene_demo")
+local KeybindSetup = require("src.motor.keybind_setup")
 
 local VIRTUAL_W = 1280
 local VIRTUAL_H = 720
@@ -12,6 +13,7 @@ local viewport = {
 }
 
 local scene = nil
+local keybindSetup = nil
 
 local function updateViewport(winW, winH)
     local sx = winW / VIRTUAL_W
@@ -44,6 +46,16 @@ function love.load()
         virtualW = VIRTUAL_W,
         virtualH = VIRTUAL_H
     })
+    keybindSetup = KeybindSetup.new({
+        virtualW = VIRTUAL_W,
+        virtualH = VIRTUAL_H,
+        startActive = true,
+        onComplete = function(bindings)
+            if scene then
+                scene:applyKeybindings(bindings)
+            end
+        end
+    })
 end
 
 function love.resize(w, h)
@@ -52,7 +64,10 @@ end
 
 function love.update(dt)
     local clampedDt = math.min(dt or 0, 0.05)
-    if scene then
+    if keybindSetup then
+        keybindSetup:update(clampedDt)
+    end
+    if scene and (not keybindSetup or not keybindSetup:isActive()) then
         scene:update(clampedDt)
     end
 end
@@ -68,6 +83,11 @@ function love.draw()
 
     if scene then
         scene:draw()
+    end
+
+    love.graphics.setShader()
+    if keybindSetup then
+        keybindSetup:draw()
     end
 
     love.graphics.setScissor()
@@ -88,6 +108,15 @@ function love.keypressed(key)
     elseif key == "f11" then
         love.window.setFullscreen(not love.window.getFullscreen(), "desktop")
         return
+    elseif key == "f2" then
+        if keybindSetup then
+            keybindSetup:open()
+        end
+        return
+    end
+    if keybindSetup and keybindSetup:isActive() then
+        keybindSetup:keypressed(key)
+        return
     end
     if scene then
         scene:keypressed(key)
@@ -95,13 +124,17 @@ function love.keypressed(key)
 end
 
 function love.keyreleased(key)
+    if keybindSetup and keybindSetup:isActive() then
+        keybindSetup:keyreleased(key)
+        return
+    end
     if scene then
         scene:keyreleased(key)
     end
 end
 
 function love.mousemoved(x, y, dx, dy)
-    if scene then
+    if scene and (not keybindSetup or not keybindSetup:isActive()) then
         local vx, vy = screenToVirtual(x, y)
         local vdx = (dx or 0) / viewport.scale
         local vdy = (dy or 0) / viewport.scale
@@ -110,15 +143,23 @@ function love.mousemoved(x, y, dx, dy)
 end
 
 function love.mousepressed(x, y, button)
+    local vx, vy = screenToVirtual(x, y)
+    if keybindSetup and keybindSetup:isActive() then
+        keybindSetup:mousepressed(vx, vy, button)
+        return
+    end
     if scene then
-        local vx, vy = screenToVirtual(x, y)
         scene:mousepressed(vx, vy, button)
     end
 end
 
 function love.mousereleased(x, y, button)
+    local vx, vy = screenToVirtual(x, y)
+    if keybindSetup and keybindSetup:isActive() then
+        keybindSetup:mousereleased(vx, vy, button)
+        return
+    end
     if scene then
-        local vx, vy = screenToVirtual(x, y)
         scene:mousereleased(vx, vy, button)
     end
 end

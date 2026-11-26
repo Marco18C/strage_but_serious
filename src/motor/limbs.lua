@@ -1,0 +1,592 @@
+local Spring = require("src.motor.spring")
+local Assets = require("src.assets")
+local BodyMesh = require("src.motor.body_mesh")
+
+local Limb = {}
+Limb.__index = Limb
+
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+local function closestPointOnSegment(px, py, x1, y1, x2, y2)
+    local vx = x2 - x1
+    local vy = y2 - y1
+    local lenSq = vx * vx + vy * vy
+    if lenSq <= 1e-6 then
+        return x1, y1, 0
+    end
+    local t = clamp(((px - x1) * vx + (py - y1) * vy) / lenSq, 0, 1)
+    return x1 + vx * t, y1 + vy * t, t
+end
+
+function Limb.new(opts)
+    opts = opts or {}
+
+    local self = setmetatable({
+        id = opts.id or "limb_1",
+        label = opts.label or "Extremidad",
+        zIndex = opts.zIndex or 12,
+        visible = (opts.visible ~= false),
+        baseX = opts.x or opts.baseX or 540,
+        baseY = opts.y or opts.baseY or 410,
+        anchorOffsetX = opts.anchorOffsetX or 0,
+        anchorOffsetY = opts.anchorOffsetY or 0,
+        anchorNodeId = opts.anchorNodeId or nil,
+        followFactor = (opts.followFactor ~= nil) and opts.followFactor or 1.0,
+        multiTextureEnabled = (opts.multiTextureEnabled ~= false),
+        shader = opts.shader or BodyMesh.getSoftDeformShader(),
+        shaderEnabled = (opts.shaderEnabled ~= false),
+        smearAngularThreshold = opts.smearAngularThreshold or 2.8,
+        smearLinearThreshold = opts.smearLinearThreshold or 320,
+        smearDuration = opts.smearDuration or 0.14,
+        color = opts.color or { 0.22, 0.31, 0.44, 0.94 },
+        borderColor = opts.borderColor or { 0.50, 0.80, 1.0, 0.96 },
+        accentColor = opts.accentColor or { 0.40, 0.94, 0.82, 0.95 },
+        time = 0,
+        segments = {}
+    }, Limb)
+
+    local segDefs = opts.segments or {
+        {
+            id = "upper",
+            length = 104,
+            restAngle = math.pi * 0.60,
+            minAngle = -1.25,
+            maxAngle = 1.25,
+            k = 130,
+            damping = 10.5,
+            baseWidth = 38,
+            sideAScale = 1.45,
+            sideBScale = 0.82,
+            massK = 140,
+            massDamping = 7.5,
+            maxMassOffset = 22
+        },
+        {
+            id = "lower",
+            length = 92,
+            restAngle = -0.32,
+            minAngle = -1.45,
+            maxAngle = 1.45,
+            k = 150,
+            damping = 11.0,
+            baseWidth = 28,
+            sideAScale = 1.15,
+            sideBScale = 0.88,
+            massK = 165,
+            massDamping = 8.0,
+            maxMassOffset = 18
+        }
+    }
+
+    for idx, def in ipairs(segDefs) do
+        local rest = def.restAngle or (idx == 1 and (math.pi * 0.5) or 0)
+        local minA = (idx == 1) and (def.minAngle and (rest + def.minAngle) or (rest - 1.35))
+            or (def.minAngle or -1.55)
+        local maxA = (idx == 1) and (def.maxAngle and (rest + def.maxAngle) or (rest + 1.35))
+            or (def.maxAngle or 1.55)
+
+        local tex = def.textures or {}
+        local prefix = self.id .. "_seg" .. tostring(idx)
+
+        self.segments[#self.segments + 1] = {
+            id = def.id or ("seg_" .. tostring(idx)),
+            length = math.max(16, def.length or 90),
+            restAngle = rest,
+            minAngle = minA,
+            maxAngle = maxA,
+            angleSpring = Spring.new1D({
+                value = rest,
+                target = rest,
+                k = def.k or 140,
+                damping = def.damping or 10.5,
+                mass = math.max(0.1, def.mass or 1.0),
+                minValue = minA,
+                maxValue = maxA
+            }),
+            worldAngle = rest,
+            prevAngle = rest,
+            angularVel = 0,
+            prevAngularVel = 0,
+            inertiaCoupling = def.inertiaCoupling or 0.42,
+            x0 = self.baseX,
+            y0 = self.baseY,
+            x1 = self.baseX,
+            y1 = self.baseY + (def.length or 90),
+            prevMidX = nil,
+            prevMidY = nil,
+            vx = 0,
+            vy = 0,
+            baseWidth = def.baseWidth or 32,
+            sideAScale = def.sideAScale or 1.35,
+            sideBScale = def.sideBScale or 0.85,
+            massSensitivity = def.massSensitivity or 0.14,
+            sideASpring = Spring.new({
+                x = 0,
+                y = 0,
+                targetX = 0,
+                targetY = 0,
+                k = def.massK or 145,
+                damping = def.massDamping or 7.5,
+                mass = def.massA or 1.0,
+                maxOffset = def.maxMassOffset or 20
+            }),
+            sideBSpring = Spring.new({
+                x = 0,
+                y = 0,
+                targetX = 0,
+                targetY = 0,
+                k = (def.massK or 145) * 1.08,
+                damping = (def.massDamping or 7.5) * 1.05,
+                mass = def.massB or 0.82,
+                maxOffset = (def.maxMassOffset or 20) * 0.85
+            }),
+            textures = {
+                single = tex.single or (prefix .. "_single"),
+                front  = tex.front  or (prefix .. "_front"),
+                angled = tex.angled or (prefix .. "_angled"),
+                side   = tex.side   or (prefix .. "_side"),
+                smear  = tex.smear  or (prefix .. "_smear")
+            },
+            activeVariant = self.multiTextureEnabled and "front" or "single",
+            activeTextureKey = nil,
+            smearTimer = 0
+        }
+    end
+
+    self:syncKinematicsOnly()
+    return self
+end
+
+function Limb:syncKinematicsOnly()
+    local px, py = self.baseX + self.anchorOffsetX, self.baseY + self.anchorOffsetY
+    local parentAngle = 0
+    for idx, seg in ipairs(self.segments) do
+        local jAngle = seg.angleSpring:getValue()
+        local worldAngle = (idx == 1) and jAngle or (parentAngle + jAngle)
+        seg.worldAngle = worldAngle
+        seg.x0 = px
+        seg.y0 = py
+        seg.x1 = px + math.cos(worldAngle) * seg.length
+        seg.y1 = py + math.sin(worldAngle) * seg.length
+        seg.activeTextureKey = self.multiTextureEnabled and seg.textures[seg.activeVariant] or seg.textures.single
+        px, py = seg.x1, seg.y1
+        parentAngle = worldAngle
+    end
+end
+
+function Limb:setMultiTextureEnabled(enabled)
+    self.multiTextureEnabled = (enabled == true)
+    return self
+end
+
+function Limb:isMultiTextureEnabled()
+    return self.multiTextureEnabled == true
+end
+
+function Limb:setSegmentAsymmetry(segIdx, sideAScale, sideBScale)
+    local seg = self.segments[segIdx or 1]
+    if not seg then
+        return self
+    end
+    if sideAScale ~= nil then
+        seg.sideAScale = math.max(0.25, sideAScale)
+    end
+    if sideBScale ~= nil then
+        seg.sideBScale = math.max(0.25, sideBScale)
+    end
+    return self
+end
+
+function Limb:setTargetAngle(segIdx, angle)
+    local seg = self.segments[segIdx or 1]
+    if seg and angle ~= nil then
+        seg.angleSpring:setTarget(clamp(angle, seg.minAngle, seg.maxAngle))
+    end
+    return self
+end
+
+function Limb:impulse(segIdx, angularImpulse, massImpulseX, massImpulseY)
+    local seg = self.segments[segIdx or 1]
+    if not seg then
+        return self
+    end
+    if angularImpulse and angularImpulse ~= 0 then
+        seg.angleSpring:impulse(angularImpulse)
+    end
+    local mx = massImpulseX or 0
+    local my = massImpulseY or 0
+    if mx ~= 0 or my ~= 0 then
+        seg.sideASpring:impulse(mx * seg.sideAScale, my * seg.sideAScale)
+        seg.sideBSpring:impulse(mx * seg.sideBScale, my * seg.sideBScale)
+    end
+    return self
+end
+
+function Limb:triggerSmear(duration)
+    local dur = duration or self.smearDuration
+    for _, seg in ipairs(self.segments) do
+        seg.smearTimer = math.max(seg.smearTimer, dur)
+    end
+    return self
+end
+
+function Limb:isSmearActive()
+    for _, seg in ipairs(self.segments) do
+        if seg.smearTimer > 0 then
+            return true
+        end
+    end
+    return false
+end
+
+function Limb:swingBurst(angImp1, angImp2, smearDur)
+    if self.segments[1] then
+        self:impulse(1, angImp1 or -5.5, (angImp1 or -5.5) * 14, -45)
+    end
+    if self.segments[2] then
+        self:impulse(2, angImp2 or 4.5, (angImp2 or 4.5) * 12, -35)
+    end
+    if smearDur ~= 0 then
+        self:triggerSmear(smearDur or self.smearDuration)
+    end
+    return self
+end
+
+function Limb:getSegmentState(segIdx)
+    local seg = self.segments[segIdx or 1]
+    if not seg then
+        return nil
+    end
+    local ax, ay = seg.sideASpring:getPosition()
+    local bx, by = seg.sideBSpring:getPosition()
+    return {
+        id = seg.id,
+        x0 = seg.x0,
+        y0 = seg.y0,
+        x1 = seg.x1,
+        y1 = seg.y1,
+        length = seg.length,
+        worldAngle = seg.worldAngle,
+        angularVel = seg.angularVel,
+        sideAOffsetX = ax,
+        sideAOffsetY = ay,
+        sideBOffsetX = bx,
+        sideBOffsetY = by,
+        sideAScale = seg.sideAScale,
+        sideBScale = seg.sideBScale,
+        activeVariant = seg.activeVariant,
+        activeTextureKey = seg.activeTextureKey,
+        smearActive = (seg.smearTimer > 0)
+    }
+end
+
+function Limb:getCollisionCapsules()
+    local list = {}
+    for _, seg in ipairs(self.segments) do
+        local rA = seg.baseWidth * 0.5 * seg.sideAScale
+        local rB = seg.baseWidth * 0.5 * seg.sideBScale
+        list[#list + 1] = {
+            id = self.id .. "_" .. seg.id,
+            x1 = seg.x0,
+            y1 = seg.y0,
+            x2 = seg.x1,
+            y2 = seg.y1,
+            radiusA = rA,
+            radiusB = rB,
+            radius = (rA + rB) * 0.5,
+            vx = seg.vx,
+            vy = seg.vy
+        }
+    end
+    return list
+end
+
+function Limb:getCollisionNodes()
+    local nodes = {}
+    for idx, seg in ipairs(self.segments) do
+        local rMid = seg.baseWidth * 0.25 * (seg.sideAScale + seg.sideBScale)
+        nodes[#nodes + 1] = {
+            id = self.id .. "_pivot_" .. tostring(idx),
+            x = seg.x0,
+            y = seg.y0,
+            vx = seg.vx * 0.5,
+            vy = seg.vy * 0.5,
+            radius = rMid * 0.85,
+            snagFriction = 0.65,
+            pinCloth = false,
+            source = "limb_pivot"
+        }
+        nodes[#nodes + 1] = {
+            id = self.id .. "_mid_" .. tostring(idx),
+            x = (seg.x0 + seg.x1) * 0.5,
+            y = (seg.y0 + seg.y1) * 0.5,
+            vx = seg.vx,
+            vy = seg.vy,
+            radius = rMid,
+            snagFriction = 0.45,
+            pinCloth = false,
+            source = "limb_segment"
+        }
+    end
+    local last = self.segments[#self.segments]
+    if last then
+        nodes[#nodes + 1] = {
+            id = self.id .. "_tip",
+            x = last.x1,
+            y = last.y1,
+            vx = last.vx,
+            vy = last.vy,
+            radius = last.baseWidth * 0.42,
+            snagFriction = 0.55,
+            pinCloth = false,
+            source = "limb_tip"
+        }
+    end
+    return nodes
+end
+
+function Limb:resolveClothPoint(px, py, pointRadius)
+    local rx, ry = px, py
+    local pr = pointRadius or 4
+    local collided = false
+    local hitId = nil
+
+    for _, cap in ipairs(self:getCollisionCapsules()) do
+        local cx, cy = closestPointOnSegment(rx, ry, cap.x1, cap.y1, cap.x2, cap.y2)
+        local minDist = cap.radius + pr
+        local dx = rx - cx
+        local dy = ry - cy
+        local distSq = dx * dx + dy * dy
+        if distSq < minDist * minDist then
+            local dist = math.sqrt(distSq)
+            local nx, ny = 0, -1
+            if dist > 1e-5 then
+                nx, ny = dx / dist, dy / dist
+            end
+            rx = cx + nx * minDist
+            ry = cy + ny * minDist
+            collided = true
+            hitId = cap.id
+        end
+    end
+
+    return rx, ry, collided, hitId
+end
+
+function Limb:update(dt, entity, bodyMesh)
+    local clamped = math.min(dt or 0, 0.05)
+    if clamped <= 0 then
+        return
+    end
+    self.time = self.time + clamped
+
+    local anchorX, anchorY = self.baseX, self.baseY
+    if bodyMesh and self.anchorNodeId and bodyMesh.getNodeWorldPosition then
+        local nx, ny = bodyMesh:getNodeWorldPosition(self.anchorNodeId)
+        anchorX = self.baseX + (nx - self.baseX) * self.followFactor
+        anchorY = self.baseY + (ny - self.baseY) * self.followFactor
+        if self.followFactor >= 0.99 then
+            anchorX, anchorY = nx, ny
+        end
+    elseif entity then
+        local ex, ey = entity:getWorldPosition()
+        local rx, ry = entity:getRestPosition()
+        anchorX = self.baseX + (ex - rx) * self.followFactor
+        anchorY = self.baseY + (ey - ry) * self.followFactor
+    end
+
+    local px = anchorX + self.anchorOffsetX
+    local py = anchorY + self.anchorOffsetY
+    local parentAngle = 0
+    local parentAngAccel = 0
+
+    for idx, seg in ipairs(self.segments) do
+        if idx > 1 then
+            seg.angleSpring:impulse(-parentAngAccel * seg.inertiaCoupling * clamped)
+        end
+
+        local jAngle = seg.angleSpring:update(clamped)
+        local worldAngle = (idx == 1) and jAngle or (parentAngle + jAngle)
+        local prevAngularVel = seg.angularVel
+        seg.angularVel = (worldAngle - seg.prevAngle) / clamped
+        seg.prevAngle = worldAngle
+        local angAccel = (seg.angularVel - prevAngularVel) / clamped
+
+        seg.worldAngle = worldAngle
+        seg.x0 = px
+        seg.y0 = py
+        seg.x1 = px + math.cos(worldAngle) * seg.length
+        seg.y1 = py + math.sin(worldAngle) * seg.length
+
+        local midX = (seg.x0 + seg.x1) * 0.5
+        local midY = (seg.y0 + seg.y1) * 0.5
+        local prevVx, prevVy = seg.vx, seg.vy
+        if seg.prevMidX ~= nil then
+            seg.vx = (midX - seg.prevMidX) / clamped
+            seg.vy = (midY - seg.prevMidY) / clamped
+        end
+        seg.prevMidX = midX
+        seg.prevMidY = midY
+
+        local ax = (seg.vx - prevVx) / clamped
+        local ay = (seg.vy - prevVy) / clamped
+
+        -- Bone tangent (tx, ty) and right-hand normal (nx, ny)
+        local tx = math.cos(worldAngle)
+        local ty = math.sin(worldAngle)
+        local nx = -ty
+        local ny = tx
+
+        local accelLat = ax * nx + ay * ny
+        local accelAx = ax * tx + ay * ty
+
+        -- Inertial soft-mass displacement around rigid bone
+        local sens = seg.massSensitivity
+        seg.sideASpring:addForce(-accelLat * sens * seg.sideAScale, -accelAx * sens * seg.sideAScale)
+        seg.sideBSpring:addForce(-accelLat * sens * seg.sideBScale, -accelAx * sens * seg.sideBScale)
+        seg.sideASpring:update(clamped)
+        seg.sideBSpring:update(clamped)
+
+        local tipSpeed = math.sqrt(seg.vx * seg.vx + seg.vy * seg.vy)
+        if math.abs(seg.angularVel) >= self.smearAngularThreshold or tipSpeed >= self.smearLinearThreshold then
+            seg.smearTimer = self.smearDuration
+        else
+            seg.smearTimer = math.max(0, seg.smearTimer - clamped)
+        end
+
+        if not self.multiTextureEnabled then
+            seg.activeVariant = "single"
+            seg.activeTextureKey = seg.textures.single
+        elseif seg.smearTimer > 0 then
+            seg.activeVariant = "smear"
+            seg.activeTextureKey = seg.textures.smear
+        else
+            local relAngle = math.abs(jAngle - seg.restAngle)
+            if relAngle < 0.22 then
+                seg.activeVariant = "front"
+                seg.activeTextureKey = seg.textures.front
+            elseif relAngle < 0.62 then
+                seg.activeVariant = "angled"
+                seg.activeTextureKey = seg.textures.angled
+            else
+                seg.activeVariant = "side"
+                seg.activeTextureKey = seg.textures.side
+            end
+        end
+
+        px = seg.x1
+        py = seg.y1
+        parentAngle = worldAngle
+        parentAngAccel = angAccel
+    end
+end
+
+function Limb:draw(debugMode)
+    if not self.visible then
+        return
+    end
+
+    for idx, seg in ipairs(self.segments) do
+        local segW = math.floor(seg.baseWidth * (seg.sideAScale + seg.sideBScale) + 28 + 0.5)
+        local segH = math.floor(seg.length + 20 + 0.5)
+        local isSmear = (seg.activeVariant == "smear")
+
+        local drawable = Assets.get(seg.activeTextureKey, segW, segH, {
+            shape = isSmear and "limb_smear" or "limb_segment",
+            sideAScale = seg.sideAScale,
+            sideBScale = seg.sideBScale,
+            sideTag = string.format("%.2f_%.2f_%s", seg.sideAScale, seg.sideBScale, seg.activeVariant),
+            bgColor = self.color,
+            borderColor = self.borderColor,
+            accentColor = self.accentColor
+        })
+        local dw, dh = drawable:getDimensions()
+
+        local usedShader = false
+        if self.shader and self.shaderEnabled then
+            local ax, ay = seg.sideASpring:getPosition()
+            local bx, by = seg.sideBSpring:getPosition()
+            local uxA = clamp(ax / math.max(1, segW), -0.35, 0.35)
+            local uyA = clamp(ay / math.max(1, segH), -0.35, 0.35)
+            local uxB = clamp(bx / math.max(1, segW), -0.35, 0.35)
+            local uyB = clamp(by / math.max(1, segH), -0.35, 0.35)
+            local bulge = clamp((ax - bx) / 36, -0.5, 0.5)
+            local asym = clamp((seg.sideAScale - seg.sideBScale) * 0.25, -0.5, 0.5)
+
+            self.shader:send("uSideAOffset", { uxA, uyA })
+            self.shader:send("uSideBOffset", { uxB, uyB })
+            self.shader:send("uBulge", bulge)
+            self.shader:send("uAsymmetry", asym)
+            self.shader:send("uTime", self.time)
+            self.shader:send("uSmear", isSmear and 1.0 or 0.0)
+            love.graphics.setShader(self.shader)
+            usedShader = true
+        end
+
+        local sx = segW / dw
+        local sy = segH / dh
+        local pivotOy = 10 * (dh / segH)
+        local drawRot = seg.worldAngle - math.pi * 0.5
+
+        love.graphics.setColor(1, 1, 1, 1)
+        love.graphics.draw(drawable, seg.x0, seg.y0, drawRot, sx, sy, dw * 0.5, pivotOy)
+
+        if usedShader then
+            love.graphics.setShader()
+        end
+
+        -- Joint pivot dot
+        love.graphics.setColor(self.accentColor[1], self.accentColor[2], self.accentColor[3], 0.85)
+        love.graphics.circle("fill", seg.x0, seg.y0, idx == 1 and 6 or 5)
+        love.graphics.setColor(0.08, 0.12, 0.18, 0.95)
+        love.graphics.setLineWidth(1.5)
+        love.graphics.circle("line", seg.x0, seg.y0, idx == 1 and 6 or 5)
+    end
+
+    if debugMode then
+        for _, cap in ipairs(self:getCollisionCapsules()) do
+            love.graphics.setColor(0.95, 0.80, 0.34, 0.45)
+            love.graphics.setLineWidth(1.2)
+            love.graphics.circle("line", cap.x1, cap.y1, cap.radius)
+            love.graphics.circle("line", cap.x2, cap.y2, cap.radius)
+        end
+
+        for idx, seg in ipairs(self.segments) do
+            -- Rigid bone axis
+            love.graphics.setColor(1.0, 0.96, 0.45, 0.92)
+            love.graphics.setLineWidth(2.2)
+            love.graphics.line(seg.x0, seg.y0, seg.x1, seg.y1)
+
+            local midX = (seg.x0 + seg.x1) * 0.5
+            local midY = (seg.y0 + seg.y1) * 0.5
+            local tx = math.cos(seg.worldAngle)
+            local ty = math.sin(seg.worldAngle)
+            local nx = -ty
+            local ny = tx
+            local ax, ay = seg.sideASpring:getPosition()
+            local bx, by = seg.sideBSpring:getPosition()
+
+            local massAx = midX + nx * (14 * seg.sideAScale + ax) + tx * ay
+            local massAy = midY + ny * (14 * seg.sideAScale + ax) + ty * ay
+            local massBx = midX - nx * (14 * seg.sideBScale - bx) + tx * by
+            local massBy = midY - ny * (14 * seg.sideBScale - bx) + ty * by
+
+            love.graphics.setColor(0.36, 0.95, 0.78, 0.90)
+            love.graphics.line(midX, midY, massAx, massAy)
+            love.graphics.circle("fill", massAx, massAy, 4)
+
+            love.graphics.setColor(0.98, 0.52, 0.42, 0.90)
+            love.graphics.line(midX, midY, massBx, massBy)
+            love.graphics.circle("fill", massBx, massBy, 4)
+
+            love.graphics.setColor(0.92, 0.96, 1.0, 0.95)
+            love.graphics.print(string.format("S%d:%s", idx, seg.activeVariant), midX + 10, midY - 8)
+        end
+    end
+end
+
+return Limb

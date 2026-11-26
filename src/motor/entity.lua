@@ -635,7 +635,7 @@ function Entity:drawFace(debugMode)
     end
 end
 
-function Entity:draw(debugMode)
+function Entity:draw(debugMode, extraLayers)
     local layers = {}
 
     layers[#layers + 1] = {
@@ -663,6 +663,19 @@ function Entity:draw(debugMode)
                     part:draw(debugMode, self)
                 end
             }
+        end
+    end
+
+    if extraLayers then
+        local baseOrder = 1000
+        for idx, extra in ipairs(extraLayers) do
+            if extra and extra.drawFn then
+                layers[#layers + 1] = {
+                    zIndex = extra.zIndex or 0,
+                    order = baseOrder + idx,
+                    drawFn = extra.drawFn
+                }
+            end
         end
     end
 

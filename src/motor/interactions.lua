@@ -204,6 +204,12 @@ function Interactions:dispatch(action, part, subRegionId, subRegion, depth, hand
 
                 if fingerMatch and dirMatch and speedMatch and depthMatch and cooldownMatch then
                     rule.lastTriggered = now
+                    local softness = part.getSoftness and part:getSoftness(subRegionId) or 0
+                    local compression = part.getCompression and part:getCompression() or 0
+                    local resistance = 1 / (1 + softness * 0.65)
+                    local _, cInfo = hand:isPositionConstrained()
+                    local cushionYield = (cInfo and cInfo.partId == part.id) and (cInfo.cushionYield or 0) or 0
+
                     local event = {
                         ruleId = rule.id,
                         action = action,
@@ -212,6 +218,10 @@ function Interactions:dispatch(action, part, subRegionId, subRegion, depth, hand
                         subRegionId = subRegionId,
                         subRegion = subRegion,
                         depth = depth,
+                        softness = softness,
+                        compression = compression,
+                        resistance = resistance,
+                        cushionYield = cushionYield,
                         hand = hand,
                         entity = entity,
                         x = cx,
@@ -269,17 +279,20 @@ function Interactions:applyConstraints(dt, hand, entity, extraParts)
         if (not inContact) or (not part.visible) or fingerCount < (sr.minLockFingers or 1) or (not sr.constrainEntry) then
             unlock()
         else
-            local stillInside, clx, cly, hitDepth, hitWall, dExc, lExc = part:constrainPointInCavity(rawCx, rawCy, sr)
+            local stillInside, clx, cly, hitDepth, hitWall, dExc, lExc, cushionYield = part:constrainPointInCavity(rawCx, rawCy, sr)
             if not stillInside then
                 unlock()
             else
                 local depth = part:getCavityDepth(clx, cly, sr)
+                local softness = part:getSoftness(sr.id)
                 hand:applyConstraintPosition(clx - offX, cly - offY, {
                     partId = part.id,
                     subRegionId = sr.id,
                     hitDepthStop = hitDepth,
                     hitSideWall = hitWall,
-                    depth = depth
+                    depth = depth,
+                    softness = softness,
+                    cushionYield = cushionYield or 0
                 })
                 part:setOverlayActive(true)
 
@@ -288,8 +301,13 @@ function Interactions:applyConstraints(dt, hand, entity, extraParts)
                     local pushY = rawCy - cly
                     local pushLen = math.sqrt(pushX * pushX + pushY * pushY)
                     if pushLen > 1e-4 then
-                        local mag = clamp((dExc + math.abs(lExc)) * 1.4, 0, 140) * clamped * 12
-                        part:impulse((pushX / pushLen) * mag, (pushY / pushLen) * mag)
+                        local nx, ny = pushX / pushLen, pushY / pushLen
+                        local excess = dExc + math.abs(lExc)
+                        local pressure = clamp(0.45 + excess / 28, 0.45, 1.35)
+                        part:applySoftPressure(nx, ny, pressure, sr.id)
+                        local absorb = 1 / (1 + softness * 0.55)
+                        local mag = clamp(excess * 1.4, 0, 140) * clamped * 12 * absorb
+                        part:impulse(nx * mag, ny * mag)
                     end
                 end
             end
@@ -330,17 +348,20 @@ function Interactions:applyConstraints(dt, hand, entity, extraParts)
             end
 
             if matchedSr then
-                local stillInside, clx, cly, hitDepth, hitWall = part:constrainPointInCavity(rawCx, rawCy, matchedSr)
+                local stillInside, clx, cly, hitDepth, hitWall, _, _, cushionYield = part:constrainPointInCavity(rawCx, rawCy, matchedSr)
                 if stillInside then
                     self.lockedPart = part
                     self.lockedSubRegion = matchedSr
                     local depth = part:getCavityDepth(clx, cly, matchedSr)
+                    local softness = part:getSoftness(matchedSr.id)
                     hand:applyConstraintPosition(clx - offX, cly - offY, {
                         partId = part.id,
                         subRegionId = matchedSr.id,
                         hitDepthStop = hitDepth,
                         hitSideWall = hitWall,
-                        depth = depth
+                        depth = depth,
+                        softness = softness,
+                        cushionYield = cushionYield or 0
                     })
                     part:setOverlayActive(true)
                     break
@@ -411,9 +432,19 @@ function Interactions:update(dt, hand, entity, extraParts)
         end
 
         if nowContact then
-            -- Subtle physical drag feedback onto the contacted part
+            local softness = part.getSoftness and part:getSoftness(nowSubId) or 0
+            local resistance = 1 / (1 + softness * 0.65)
+            if part.applySoftPressure then
+                local pressIntensity = clamp(0.45 + speed / 350, 0.45, 1.3)
+                part:applySoftPressure(dirX, dirY, pressIntensity, nowSubId)
+            end
+
+            -- Subtle physical drag feedback onto the contacted part (cushioned by softness)
             if speed > 10 and part.dragResponse and part.dragResponse > 0 then
-                part:impulse(hand.vx * part.dragResponse * clamped * 2.4, hand.vy * part.dragResponse * clamped * 2.4)
+                part:impulse(
+                    hand.vx * part.dragResponse * clamped * 2.4 * resistance,
+                    hand.vy * part.dragResponse * clamped * 2.4 * resistance
+                )
             end
 
             -- Detect cavity insertion when entering cavity from non-cavity or on press inside cavity
