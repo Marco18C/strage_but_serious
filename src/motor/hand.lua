@@ -1,0 +1,451 @@
+local Spring = require("src.motor.spring")
+
+local Hand = {}
+Hand.__index = Hand
+
+local FINGER_ORDER = { "q", "w", "e", "r", "t" }
+local FINGER_LABELS = { q = "Q", w = "W", e = "E", r = "R", t = "T" }
+local FINGER_ANGLES = {
+    q = -0.66,
+    w = -0.30,
+    e = 0.00,
+    r = 0.30,
+    t = 0.64
+}
+local FINGER_LENGTHS = {
+    q = 38,
+    w = 48,
+    e = 54,
+    r = 49,
+    t = 40
+}
+local FINGER_BASE_OFFSETS = {
+    q = { x = -22, y = 4 },
+    w = { x = -11, y = -8 },
+    e = { x = 0, y = -11 },
+    r = { x = 11, y = -8 },
+    t = { x = 22, y = -2 }
+}
+
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+local function normalizeList(list)
+    local out = {}
+    for _, v in ipairs(list) do
+        out[v] = true
+    end
+    return out
+end
+
+local function angleToOctant(angle)
+    local deg = math.deg(angle)
+    if deg < 0 then
+        deg = deg + 360
+    end
+    if deg >= 337.5 or deg < 22.5 then
+        return "right", "right"
+    elseif deg < 67.5 then
+        return "down_right", (math.abs(math.cos(angle)) >= math.abs(math.sin(angle))) and "right" or "down"
+    elseif deg < 112.5 then
+        return "down", "down"
+    elseif deg < 157.5 then
+        return "down_left", (math.abs(math.cos(angle)) >= math.abs(math.sin(angle))) and "left" or "down"
+    elseif deg < 202.5 then
+        return "left", "left"
+    elseif deg < 247.5 then
+        return "up_left", (math.abs(math.cos(angle)) >= math.abs(math.sin(angle))) and "left" or "up"
+    elseif deg < 292.5 then
+        return "up", "up"
+    else
+        return "up_right", (math.abs(math.cos(angle)) >= math.abs(math.sin(angle))) and "right" or "up"
+    end
+end
+
+function Hand.new(opts)
+    opts = opts or {}
+    local startX = opts.x or 640
+    local startY = opts.y or 360
+
+    local fingers = {}
+    for _, key in ipairs(FINGER_ORDER) do
+        fingers[key] = {
+            key = key,
+            label = FINGER_LABELS[key],
+            held = false,
+            active = false,
+            extension = 0,
+            spring = Spring.new1D({
+                value = 0,
+                target = 0,
+                k = opts.fingerK or 290,
+                damping = opts.fingerDamping or 22,
+                mass = 1,
+                minValue = 0,
+                maxValue = 1
+            }),
+            angle = FINGER_ANGLES[key],
+            length = FINGER_LENGTHS[key],
+            baseOffset = FINGER_BASE_OFFSETS[key]
+        }
+    end
+
+    return setmetatable({
+        x = startX,
+        y = startY,
+        prevX = startX,
+        prevY = startY,
+        vx = 0,
+        vy = 0,
+        speed = 0,
+        dirX = 0,
+        dirY = 0,
+        angle = 0,
+        direction = "none",
+        cardinalDirection = "none",
+        speedDeadzone = opts.speedDeadzone or 25,
+        velSmoothing = opts.velSmoothing or 18,
+        spaceHeld = false,
+        zSpring = Spring.new1D({
+            value = 0,
+            target = 0,
+            k = opts.zK or 260,
+            damping = opts.zDamping or 22,
+            mass = 1,
+            minValue = 0,
+            maxValue = 1
+        }),
+        contactThreshold = opts.contactThreshold or 0.55,
+        inContact = false,
+        justPressedContact = false,
+        justReleasedContact = false,
+        contactTime = 0,
+        fingers = fingers,
+        fingerOrder = FINGER_ORDER,
+        mouseButtonHeld = false
+    }, Hand)
+end
+
+function Hand:setPosition(vx, vy)
+    if vx ~= nil then
+        self.x = vx
+    end
+    if vy ~= nil then
+        self.y = vy
+    end
+    return self
+end
+
+function Hand:getPosition()
+    return self.x, self.y
+end
+
+function Hand:getVelocity()
+    return self.vx, self.vy, self.speed
+end
+
+function Hand:keypressed(key)
+    if key == "space" then
+        self.spaceHeld = true
+        self.zSpring:setTarget(1)
+        return true
+    end
+    local f = self.fingers[key]
+    if f then
+        f.held = true
+        f.spring:setTarget(1)
+        return true
+    end
+    return false
+end
+
+function Hand:keyreleased(key)
+    if key == "space" then
+        self.spaceHeld = false
+        self.zSpring:setTarget(0)
+        return true
+    end
+    local f = self.fingers[key]
+    if f then
+        f.held = false
+        f.spring:setTarget(0)
+        return true
+    end
+    return false
+end
+
+function Hand:mousepressed(vx, vy, button)
+    if vx and vy then
+        self:setPosition(vx, vy)
+    end
+    if button == 1 then
+        self.mouseButtonHeld = true
+    end
+end
+
+function Hand:mousereleased(vx, vy, button)
+    if vx and vy then
+        self:setPosition(vx, vy)
+    end
+    if button == 1 then
+        self.mouseButtonHeld = false
+    end
+end
+
+function Hand:update(dt)
+    local clamped = math.min(dt or 0, 0.05)
+    if clamped <= 0 then
+        self.justPressedContact = false
+        self.justReleasedContact = false
+        return
+    end
+
+    local rawVx = (self.x - self.prevX) / clamped
+    local rawVy = (self.y - self.prevY) / clamped
+    self.prevX = self.x
+    self.prevY = self.y
+
+    local blend = clamp(clamped * self.velSmoothing, 0, 1)
+    self.vx = self.vx + (rawVx - self.vx) * blend
+    self.vy = self.vy + (rawVy - self.vy) * blend
+    self.speed = math.sqrt(self.vx * self.vx + self.vy * self.vy)
+
+    if self.speed >= self.speedDeadzone then
+        self.dirX = self.vx / self.speed
+        self.dirY = self.vy / self.speed
+        self.angle = math.atan2(self.dirY, self.dirX)
+        self.direction, self.cardinalDirection = angleToOctant(self.angle)
+    else
+        self.dirX = 0
+        self.dirY = 0
+        self.direction = "none"
+        self.cardinalDirection = "none"
+    end
+
+    local prevContact = self.inContact
+    local z = self.zSpring:update(clamped)
+    self.inContact = (z >= self.contactThreshold)
+    self.justPressedContact = (not prevContact) and self.inContact
+    self.justReleasedContact = prevContact and (not self.inContact)
+
+    if self.inContact then
+        self.contactTime = self.contactTime + clamped
+    else
+        self.contactTime = 0
+    end
+
+    for _, key in ipairs(self.fingerOrder) do
+        local f = self.fingers[key]
+        f.extension = f.spring:update(clamped)
+        f.active = f.held or (f.extension >= 0.48)
+    end
+end
+
+function Hand:isInContact()
+    return self.inContact
+end
+
+function Hand:getDepth()
+    return self.zSpring:getValue()
+end
+
+function Hand:isFingerActive(key)
+    local f = self.fingers[key]
+    return f ~= nil and f.active
+end
+
+function Hand:getExtendedCount()
+    local count = 0
+    for _, key in ipairs(self.fingerOrder) do
+        if self.fingers[key].active then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+function Hand:getClosedCount()
+    return #self.fingerOrder - self:getExtendedCount()
+end
+
+function Hand:getActiveFingers()
+    local list = {}
+    for _, key in ipairs(self.fingerOrder) do
+        if self.fingers[key].active then
+            list[#list + 1] = key
+        end
+    end
+    return list
+end
+
+function Hand:getActiveFingerSet()
+    local set = {}
+    for _, key in ipairs(self.fingerOrder) do
+        if self.fingers[key].active then
+            set[key] = true
+        end
+    end
+    return set
+end
+
+function Hand:getDirection()
+    return self.direction, self.cardinalDirection, self.dirX, self.dirY, self.angle
+end
+
+function Hand:matchesDirection(filter)
+    if filter == nil or filter == "any" then
+        return true
+    end
+    if self.direction == "none" then
+        return false
+    end
+
+    local fType = type(filter)
+    if fType == "string" then
+        if filter == "horizontal" then
+            return self.cardinalDirection == "left" or self.cardinalDirection == "right"
+        elseif filter == "vertical" then
+            return self.cardinalDirection == "up" or self.cardinalDirection == "down"
+        end
+        return self.direction == filter or self.cardinalDirection == filter
+    elseif fType == "table" then
+        if filter.x ~= nil and filter.y ~= nil then
+            local len = math.sqrt(filter.x * filter.x + filter.y * filter.y)
+            if len <= 1e-5 then
+                return true
+            end
+            local nx, ny = filter.x / len, filter.y / len
+            local dot = self.dirX * nx + self.dirY * ny
+            return dot >= (filter.minDot or 0.5)
+        end
+        local allowed = normalizeList(filter)
+        if allowed["horizontal"] and (self.cardinalDirection == "left" or self.cardinalDirection == "right") then
+            return true
+        end
+        if allowed["vertical"] and (self.cardinalDirection == "up" or self.cardinalDirection == "down") then
+            return true
+        end
+        return allowed[self.direction] == true or allowed[self.cardinalDirection] == true
+    end
+
+    return false
+end
+
+function Hand:getFingerTip(key)
+    local f = self.fingers[key]
+    if not f then
+        return self.x, self.y
+    end
+    local reach = 14 + f.length * f.extension
+    local bx = self.x + f.baseOffset.x
+    local by = self.y + f.baseOffset.y
+    local tx = bx + math.sin(f.angle) * reach
+    local ty = by - math.cos(f.angle) * reach
+    return tx, ty, bx, by
+end
+
+function Hand:getContactPoint()
+    local sumX, sumY, count = 0, 0, 0
+    for _, key in ipairs(self.fingerOrder) do
+        local f = self.fingers[key]
+        if f.active then
+            local tx, ty = self:getFingerTip(key)
+            sumX = sumX + tx
+            sumY = sumY + ty
+            count = count + 1
+        end
+    end
+    if count > 0 then
+        return sumX / count, sumY / count
+    end
+    return self.x, self.y
+end
+
+function Hand:draw(debugMode)
+    local z = self:getDepth()
+    local liftScale = 1.0 - z * 0.12
+    local shadowOffset = (1.0 - z) * 18 + 3
+    local shadowAlpha = 0.22 + z * 0.24
+    local cx, cy = self:getContactPoint()
+
+    -- Drop shadow indicating Z elevation
+    love.graphics.setColor(0.02, 0.03, 0.06, shadowAlpha)
+    love.graphics.ellipse("fill", self.x + shadowOffset * 0.5, self.y + shadowOffset, 28 * liftScale, 20 * liftScale)
+
+    -- Active contact ring at effective contact point
+    if self.inContact then
+        love.graphics.setColor(0.32, 0.92, 0.72, 0.26)
+        love.graphics.circle("fill", cx, cy, 18)
+        love.graphics.setColor(0.32, 0.95, 0.75, 0.92)
+        love.graphics.setLineWidth(2)
+        love.graphics.circle("line", cx, cy, 18)
+    else
+        love.graphics.setColor(0.55, 0.75, 0.95, 0.30)
+        love.graphics.setLineWidth(1.5)
+        love.graphics.circle("line", cx, cy, 12)
+    end
+
+    -- Draw 5 spring-articulated fingers
+    for _, key in ipairs(self.fingerOrder) do
+        local f = self.fingers[key]
+        local tx, ty, bx, by = self:getFingerTip(key)
+        local isExt = f.active
+
+        -- Finger shaft
+        love.graphics.setLineWidth(isExt and 9 or 7)
+        if isExt and self.inContact then
+            love.graphics.setColor(0.34, 0.92, 0.76, 0.95)
+        elseif isExt then
+            love.graphics.setColor(0.45, 0.80, 1.0, 0.95)
+        else
+            love.graphics.setColor(0.38, 0.45, 0.56, 0.85)
+        end
+        love.graphics.line(bx, by, tx, ty)
+
+        -- Fingertip pad
+        love.graphics.circle("fill", tx, ty, isExt and 6.5 or 4.5)
+        love.graphics.setColor(0.08, 0.11, 0.16, 0.9)
+        love.graphics.setLineWidth(1.5)
+        love.graphics.circle("line", tx, ty, isExt and 6.5 or 4.5)
+
+        -- Key badge near knuckle/tip
+        love.graphics.setColor(0.95, 0.98, 1.0, isExt and 1.0 or 0.6)
+        love.graphics.print(f.label, tx - 4, ty - 20)
+    end
+
+    -- Palm body
+    love.graphics.push()
+    love.graphics.translate(self.x, self.y)
+    love.graphics.scale(liftScale, liftScale)
+    if self.inContact then
+        love.graphics.setColor(0.20, 0.42, 0.44, 0.92)
+    else
+        love.graphics.setColor(0.20, 0.27, 0.38, 0.90)
+    end
+    love.graphics.circle("fill", 0, 8, 22)
+
+    love.graphics.setColor(self.inContact and { 0.36, 0.96, 0.78, 0.98 } or { 0.56, 0.76, 0.98, 0.90 })
+    love.graphics.setLineWidth(2.2)
+    love.graphics.circle("line", 0, 8, 22)
+
+    -- Z depth indicator bar inside palm
+    love.graphics.setColor(0.08, 0.11, 0.16, 0.85)
+    love.graphics.rectangle("fill", -12, 4, 24, 7, 3, 3)
+    love.graphics.setColor(self.inContact and { 0.35, 0.95, 0.74, 0.95 } or { 0.45, 0.76, 1.0, 0.85 })
+    love.graphics.rectangle("fill", -11, 5, 22 * z, 5, 2, 2)
+    love.graphics.pop()
+
+    if debugMode and self.speed > 5 then
+        local vxScaled = clamp(self.vx * 0.12, -90, 90)
+        local vyScaled = clamp(self.vy * 0.12, -90, 90)
+        love.graphics.setColor(1.0, 0.78, 0.30, 0.9)
+        love.graphics.setLineWidth(2)
+        love.graphics.line(cx, cy, cx + vxScaled, cy + vyScaled)
+        love.graphics.circle("fill", cx + vxScaled, cy + vyScaled, 3.5)
+    end
+end
+
+return Hand

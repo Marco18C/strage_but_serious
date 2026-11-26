@@ -1,0 +1,124 @@
+local SceneDemo = require("src.scene_demo")
+
+local VIRTUAL_W = 1280
+local VIRTUAL_H = 720
+
+local viewport = {
+    scale = 1,
+    offsetX = 0,
+    offsetY = 0,
+    w = VIRTUAL_W,
+    h = VIRTUAL_H
+}
+
+local scene = nil
+
+local function updateViewport(winW, winH)
+    local sx = winW / VIRTUAL_W
+    local sy = winH / VIRTUAL_H
+    local scale = math.min(sx, sy)
+    if scale <= 0 then
+        scale = 1
+    end
+    viewport.scale = scale
+    viewport.w = VIRTUAL_W * scale
+    viewport.h = VIRTUAL_H * scale
+    viewport.offsetX = (winW - viewport.w) * 0.5
+    viewport.offsetY = (winH - viewport.h) * 0.5
+end
+
+local function screenToVirtual(sx, sy)
+    local vx = (sx - viewport.offsetX) / viewport.scale
+    local vy = (sy - viewport.offsetY) / viewport.scale
+    if vx < 0 then vx = 0 elseif vx > VIRTUAL_W then vx = VIRTUAL_W end
+    if vy < 0 then vy = 0 elseif vy > VIRTUAL_H then vy = VIRTUAL_H end
+    return vx, vy
+end
+
+function love.load()
+    math.randomseed(os.time())
+    love.graphics.setDefaultFilter("linear", "linear")
+    local w, h = love.graphics.getDimensions()
+    updateViewport(w, h)
+    scene = SceneDemo.new({
+        virtualW = VIRTUAL_W,
+        virtualH = VIRTUAL_H
+    })
+end
+
+function love.resize(w, h)
+    updateViewport(w, h)
+end
+
+function love.update(dt)
+    local clampedDt = math.min(dt or 0, 0.05)
+    if scene then
+        scene:update(clampedDt)
+    end
+end
+
+function love.draw()
+    local winW, winH = love.graphics.getDimensions()
+    love.graphics.clear(0.03, 0.04, 0.06, 1)
+
+    love.graphics.push()
+    love.graphics.translate(viewport.offsetX, viewport.offsetY)
+    love.graphics.scale(viewport.scale, viewport.scale)
+    love.graphics.setScissor(viewport.offsetX, viewport.offsetY, viewport.w, viewport.h)
+
+    if scene then
+        scene:draw()
+    end
+
+    love.graphics.setScissor()
+    love.graphics.pop()
+
+    -- Letterbox frame border when aspect ratio differs from 16:9
+    if math.abs(winW - viewport.w) > 1 or math.abs(winH - viewport.h) > 1 then
+        love.graphics.setColor(0.22, 0.30, 0.42, 0.5)
+        love.graphics.setLineWidth(1)
+        love.graphics.rectangle("line", viewport.offsetX, viewport.offsetY, viewport.w, viewport.h)
+    end
+end
+
+function love.keypressed(key)
+    if key == "escape" then
+        love.event.quit()
+        return
+    elseif key == "f11" then
+        love.window.setFullscreen(not love.window.getFullscreen(), "desktop")
+        return
+    end
+    if scene then
+        scene:keypressed(key)
+    end
+end
+
+function love.keyreleased(key)
+    if scene then
+        scene:keyreleased(key)
+    end
+end
+
+function love.mousemoved(x, y, dx, dy)
+    if scene then
+        local vx, vy = screenToVirtual(x, y)
+        local vdx = (dx or 0) / viewport.scale
+        local vdy = (dy or 0) / viewport.scale
+        scene:mousemoved(vx, vy, vdx, vdy)
+    end
+end
+
+function love.mousepressed(x, y, button)
+    if scene then
+        local vx, vy = screenToVirtual(x, y)
+        scene:mousepressed(vx, vy, button)
+    end
+end
+
+function love.mousereleased(x, y, button)
+    if scene then
+        local vx, vy = screenToVirtual(x, y)
+        scene:mousereleased(vx, vy, button)
+    end
+end
