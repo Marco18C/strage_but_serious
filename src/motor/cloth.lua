@@ -240,24 +240,150 @@ local function sweepSegmentAgainstCapsule(x0, y0, x1, y1, x1c, y1c, x2c, y2c, R)
     return true, bestT, bestNx, bestNy
 end
 
+local function isPointInPolygon(px, py, edges)
+    local inside = false
+    for _, e in ipairs(edges) do
+        local y1, y2 = e.y1, e.y2
+        if (y1 > py) ~= (y2 > py) then
+            local xIntersect = (e.x2 - e.x1) * (py - y1) / (y2 - y1) + e.x1
+            if px < xIntersect then
+                inside = not inside
+            end
+        end
+    end
+    return inside
+end
+
+local function projectPointOutOfPolygon(px, py, radius, poly)
+    local edges = poly and poly.edges
+    if (not edges) or #edges < 3 then
+        return false, px, py, 0, 0, 0, nil
+    end
+    if px < (poly.minX - radius) or px > (poly.maxX + radius)
+        or py < (poly.minY - radius) or py > (poly.maxY + radius) then
+        return false, px, py, 0, 0, 0, nil
+    end
+
+    local inside = isPointInPolygon(px, py, edges)
+    local bestDistSq = math.huge
+    local bestCx, bestCy = px, py
+    local bestEdge = nil
+
+    for _, e in ipairs(edges) do
+        local cx, cy = closestPointOnSegment(px, py, e.x1, e.y1, e.x2, e.y2)
+        local dx = px - cx
+        local dy = py - cy
+        local dSq = dx * dx + dy * dy
+        if dSq < bestDistSq then
+            bestDistSq = dSq
+            bestCx, bestCy = cx, cy
+            bestEdge = e
+        end
+    end
+
+    if not bestEdge then
+        return false, px, py, 0, 0, 0, nil
+    end
+
+    if (not inside) and bestDistSq >= radius * radius then
+        return false, px, py, 0, 0, 0, nil
+    end
+
+    local dist = math.sqrt(bestDistSq)
+    local nx, ny
+    if inside then
+        if dist > 1e-5 then
+            nx = (bestCx - px) / dist
+            ny = (bestCy - py) / dist
+        else
+            nx, ny = bestEdge.nx, bestEdge.ny
+        end
+    else
+        if dist > 1e-5 then
+            nx = (px - bestCx) / dist
+            ny = (py - bestCy) / dist
+        else
+            nx, ny = bestEdge.nx, bestEdge.ny
+        end
+    end
+
+    local outX = bestCx + nx * (radius + SURFACE_EPS)
+    local outY = bestCy + ny * (radius + SURFACE_EPS)
+    local pen = inside and (dist + radius + SURFACE_EPS) or ((radius - dist) + SURFACE_EPS)
+    return true, outX, outY, pen, nx, ny, bestEdge
+end
+
+local function sweepPointAgainstPolygon(x0, y0, x1, y1, radius, poly)
+    local edges = poly and poly.edges
+    if (not edges) or #edges < 3 then
+        return false
+    end
+
+    local segMinX = math.min(x0, x1) - radius
+    local segMaxX = math.max(x0, x1) + radius
+    local segMinY = math.min(y0, y1) - radius
+    local segMaxY = math.max(y0, y1) + radius
+    if segMaxX < poly.minX or segMinX > poly.maxX or segMaxY < poly.minY or segMinY > poly.maxY then
+        return false
+    end
+
+    local hitStart, _, _, _, snx, sny, sEdge = projectPointOutOfPolygon(x0, y0, radius, poly)
+    if hitStart then
+        return true, 0, snx, sny, sEdge
+    end
+
+    local bestT = 2
+    local bestNx, bestNy = 0, -1
+    local bestEdge = nil
+    for _, e in ipairs(edges) do
+        local hit, tHit, nx, ny = sweepSegmentAgainstCapsule(x0, y0, x1, y1, e.x1, e.y1, e.x2, e.y2, radius)
+        if hit and tHit < bestT then
+            bestT = tHit
+            bestNx, bestNy = nx, ny
+            bestEdge = e
+        end
+    end
+
+    if not bestEdge then
+        return false
+    end
+    return true, bestT, bestNx, bestNy, bestEdge
+end
+
 local function buildColliders(bodyMesh, parts, limbs)
     local cols = {}
 
-    if bodyMesh and bodyMesh.getNodes then
-        for _, bNode in ipairs(bodyMesh:getNodes()) do
-            cols[#cols + 1] = {
-                kind = "circle",
-                sourceType = "body",
-                id = bNode.id,
-                x = bNode.x,
-                y = bNode.y,
-                r = bNode.radius,
-                vx = bNode.vx or 0,
-                vy = bNode.vy or 0,
-                snagFriction = bNode.snagFriction or 0.3,
-                pinCloth = (bNode.pinCloth == true),
-                ref = bNode
-            }
+    if bodyMesh then
+        if bodyMesh.getNodes and (bodyMesh.useCircleColliders ~= false) then
+            for _, bNode in ipairs(bodyMesh:getNodes()) do
+                cols[#cols + 1] = {
+                    kind = "circle",
+                    sourceType = "body",
+                    id = bNode.id,
+                    x = bNode.x,
+                    y = bNode.y,
+                    r = bNode.radius,
+                    vx = bNode.vx or 0,
+                    vy = bNode.vy or 0,
+                    snagFriction = bNode.snagFriction or 0.3,
+                    pinCloth = (bNode.pinCloth == true),
+                    ref = bNode
+                }
+            end
+        end
+        if bodyMesh.usePolygonNodeColliders == true and bodyMesh.getPolygonCollider then
+            local poly = bodyMesh:getPolygonCollider()
+            if poly and poly.edges and #poly.edges >= 3 then
+                cols[#cols + 1] = {
+                    kind = "polygon",
+                    sourceType = "body_poly",
+                    id = (bodyMesh.id or "body") .. "_poly",
+                    poly = poly,
+                    vx = bodyMesh.prevEntityVx or 0,
+                    vy = bodyMesh.prevEntityVy or 0,
+                    ref = bodyMesh
+                }
+            end
         end
     end
 
@@ -379,10 +505,12 @@ local function projectPointOutOfCollider(px, py, radius, col)
             local wy = col.y + nlx * col.sinR + nly * col.cosR
             local wnx = lnx * col.cosR - lny * col.sinR
             local wny = lnx * col.sinR + lny * col.cosR
-            return true, wx, wy, pen, wnx, wny
+            return true, wx, wy, pen, wnx, wny, nil
         end
+    elseif col.kind == "polygon" then
+        return projectPointOutOfPolygon(px, py, radius, col.poly)
     end
-    return false, px, py, 0, 0, 0
+    return false, px, py, 0, 0, 0, nil
 end
 
 local function sweepPointAgainstCollider(x0, y0, x1, y1, radius, col)
@@ -403,14 +531,16 @@ local function sweepPointAgainstCollider(x0, y0, x1, y1, radius, col)
         end
         local wnx = lnx * col.cosR - lny * col.sinR
         local wny = lnx * col.sinR + lny * col.cosR
-        return true, tHit, wnx, wny
+        return true, tHit, wnx, wny, nil
+    elseif col.kind == "polygon" then
+        return sweepPointAgainstPolygon(x0, y0, x1, y1, radius, col.poly)
     end
     return false
 end
 
 local function sweepNodeMove(startX, startY, targetX, targetY, radius, colliders)
     if not colliders or #colliders == 0 then
-        return targetX, targetY, false, 0, 0, nil, 0
+        return targetX, targetY, false, 0, 0, nil, 0, nil
     end
 
     local curX, curY = startX, startY
@@ -418,6 +548,7 @@ local function sweepNodeMove(startX, startY, targetX, targetY, radius, colliders
     local anyBlocked = false
     local lastNx, lastNy = 0, 0
     local lastCol = nil
+    local lastEdge = nil
     local totalPen = 0
     local maxSlide = math.max(8, radius * 2.4)
 
@@ -425,13 +556,15 @@ local function sweepNodeMove(startX, startY, targetX, targetY, radius, colliders
         local bestT = 2
         local bestNx, bestNy = 0, -1
         local bestCol = nil
+        local bestEdge = nil
 
         for _, col in ipairs(colliders) do
-            local hit, tHit, nx, ny = sweepPointAgainstCollider(curX, curY, destX, destY, radius, col)
+            local hit, tHit, nx, ny, hitEdge = sweepPointAgainstCollider(curX, curY, destX, destY, radius, col)
             if hit and tHit < bestT then
                 bestT = tHit
                 bestNx, bestNy = nx, ny
                 bestCol = col
+                bestEdge = hitEdge
             end
         end
 
@@ -443,13 +576,15 @@ local function sweepNodeMove(startX, startY, targetX, targetY, radius, colliders
         anyBlocked = true
         lastNx, lastNy = bestNx, bestNy
         lastCol = bestCol
+        lastEdge = bestEdge or lastEdge
 
         if bestT <= 0 then
-            local pushed, px, py, pen, pnx, pny = projectPointOutOfCollider(curX, curY, radius, bestCol)
+            local pushed, px, py, pen, pnx, pny, pEdge = projectPointOutOfCollider(curX, curY, radius, bestCol)
             if pushed then
                 curX, curY = px, py
                 bestNx, bestNy = pnx, pny
                 lastNx, lastNy = pnx, pny
+                lastEdge = pEdge or lastEdge
                 totalPen = totalPen + pen
             end
         else
@@ -478,12 +613,13 @@ local function sweepNodeMove(startX, startY, targetX, targetY, radius, colliders
     for _ = 1, 2 do
         local moved = false
         for _, col in ipairs(colliders) do
-            local pushed, px, py, pen, pnx, pny = projectPointOutOfCollider(curX, curY, radius, col)
+            local pushed, px, py, pen, pnx, pny, pEdge = projectPointOutOfCollider(curX, curY, radius, col)
             if pushed then
                 curX, curY = px, py
                 anyBlocked = true
                 lastNx, lastNy = pnx, pny
                 lastCol = col
+                lastEdge = pEdge or lastEdge
                 totalPen = totalPen + pen
                 moved = true
             end
@@ -493,7 +629,7 @@ local function sweepNodeMove(startX, startY, targetX, targetY, radius, colliders
         end
     end
 
-    return curX, curY, anyBlocked, lastNx, lastNy, lastCol, totalPen
+    return curX, curY, anyBlocked, lastNx, lastNy, lastCol, totalPen, lastEdge
 end
 
 local function pushSegmentEndpoints(a, b, t, nx, ny, pen)
@@ -626,12 +762,94 @@ local function projectSegmentOutOfCollider(a, b, prevAx, prevAy, prevBx, prevBy,
             local wnx = lnx * col.cosR - lny * col.sinR
             local wny = lnx * col.sinR + lny * col.cosR
             if pushSegmentEndpoints(a, b, tMid, wnx, wny, pen) then
-                return true, wnx, wny, pen, (a.x + b.x) * 0.5, (a.y + b.y) * 0.5
+                return true, wnx, wny, pen, (a.x + b.x) * 0.5, (a.y + b.y) * 0.5, nil
+            end
+        end
+    elseif col.kind == "polygon" then
+        local poly = col.poly
+        local edges = poly and poly.edges
+        if (not edges) or #edges < 3 then
+            return false, 0, 0, 0, 0, 0, nil
+        end
+
+        local sMinX = math.min(a.x, b.x) - sr
+        local sMaxX = math.max(a.x, b.x) + sr
+        local sMinY = math.min(a.y, b.y) - sr
+        local sMaxY = math.max(a.y, b.y) + sr
+        if sMaxX < poly.minX or sMinX > poly.maxX or sMaxY < poly.minY or sMinY > poly.maxY then
+            return false, 0, 0, 0, 0, 0, nil
+        end
+
+        local bestPen = 0
+        local bestNx, bestNy, bestT = 0, -1, 0.5
+        local bestHitX, bestHitY = (a.x + b.x) * 0.5, (a.y + b.y) * 0.5
+        local bestEdge = nil
+
+        -- Check if segment midpoint lies strictly inside the closed trunk polygon
+        local mx = (a.x + b.x) * 0.5
+        local my = (a.y + b.y) * 0.5
+        if isPointInPolygon(mx, my, edges) then
+            local pushedM, omx, omy, penM, nmx, nmy, edgeM = projectPointOutOfPolygon(mx, my, sr, poly)
+            if pushedM and penM > bestPen then
+                bestPen = penM
+                bestNx, bestNy, bestT = nmx, nmy, 0.5
+                bestHitX, bestHitY = omx, omy
+                bestEdge = edgeM
+            end
+        end
+
+        for _, e in ipairs(edges) do
+            local c1x, c1y, tSeg, c2x, c2y = closestPointsBetweenSegments(a.x, a.y, b.x, b.y, e.x1, e.y1, e.x2, e.y2)
+            local dx = c1x - c2x
+            local dy = c1y - c2y
+            local dSq = dx * dx + dy * dy
+            local pushedThis = false
+
+            if prevAx then
+                local pc1x, pc1y, _, pc2x, pc2y = closestPointsBetweenSegments(prevAx, prevAy, prevBx, prevBy, e.x1, e.y1, e.x2, e.y2)
+                local v0x = pc1x - pc2x
+                local v0y = pc1y - pc2y
+                local v0LenSq = v0x * v0x + v0y * v0y
+                if v0LenSq > 1e-6 and (v0x * dx + v0y * dy) < 0 then
+                    local sweptHit = sweepSegmentAgainstCapsule(pc1x, pc1y, c1x, c1y, e.x1, e.y1, e.x2, e.y2, sr)
+                    if sweptHit or dSq < sr * sr then
+                        local v0Len = math.sqrt(v0LenSq)
+                        local nx, ny = v0x / v0Len, v0y / v0Len
+                        local behind = -(dx * nx + dy * ny)
+                        local pen = sr + math.max(0, behind) + SURFACE_EPS
+                        if pen > bestPen then
+                            bestPen = pen
+                            bestNx, bestNy, bestT = nx, ny, tSeg
+                            bestHitX, bestHitY = c1x, c1y
+                            bestEdge = e
+                        end
+                        pushedThis = true
+                    end
+                end
+            end
+
+            if (not pushedThis) and dSq < sr * sr then
+                local dist = math.sqrt(dSq)
+                local nx = (dist > 1e-5) and (dx / dist) or e.nx
+                local ny = (dist > 1e-5) and (dy / dist) or e.ny
+                local pen = (sr - dist) + SURFACE_EPS
+                if pen > bestPen then
+                    bestPen = pen
+                    bestNx, bestNy, bestT = nx, ny, tSeg
+                    bestHitX, bestHitY = c1x, c1y
+                    bestEdge = e
+                end
+            end
+        end
+
+        if bestEdge and bestPen > 0 then
+            if pushSegmentEndpoints(a, b, bestT, bestNx, bestNy, bestPen) then
+                return true, bestNx, bestNy, bestPen, bestHitX, bestHitY, bestEdge
             end
         end
     end
 
-    return false, 0, 0, 0, 0, 0
+    return false, 0, 0, 0, 0, 0, nil
 end
 
 function Cloth.new(opts)
@@ -674,7 +892,8 @@ function Cloth.new(opts)
         breakable = breakable,
         allowTear = breakable,
         tearThreshold = math.max(1.25, opts.tearThreshold or 1.85),
-        maxStretchRatio = math.max(1.20, opts.maxStretchRatio or 1.75),
+        maxStretchRatio = math.max(1.20, opts.maxStretchFactor or opts.maxStretchRatio or 1.75),
+        maxStretchFactor = math.max(1.20, opts.maxStretchFactor or opts.maxStretchRatio or 1.75),
 
         snagEnabled = (opts.snagEnabled ~= false),
         snagFrictionThreshold = clamp(opts.snagFrictionThreshold or 0.55, 0.05, 1.0),
@@ -1434,24 +1653,28 @@ function Cloth:acquireHandGrab(hand, canGrab)
     return false, nil, nil, 0
 end
 
-local function recordNodeHit(nodeHits, node, col, nx, ny, pen)
+local function recordNodeHit(nodeHits, node, col, nx, ny, pen, edge)
     local rec = nodeHits[node]
     if not rec then
         nodeHits[node] = {
             col = col,
             nx = nx,
             ny = ny,
-            pen = pen
+            pen = pen,
+            edge = edge
         }
     else
         rec.col = col
         rec.nx = nx
         rec.ny = ny
         rec.pen = rec.pen + pen
+        if edge then
+            rec.edge = edge
+        end
     end
 end
 
-local function recordSegmentHit(segHits, link, col, nx, ny, pen, hitX, hitY)
+local function recordSegmentHit(segHits, link, col, nx, ny, pen, hitX, hitY, edge)
     local rec = segHits[link]
     if not rec then
         segHits[link] = {
@@ -1460,7 +1683,8 @@ local function recordSegmentHit(segHits, link, col, nx, ny, pen, hitX, hitY)
             ny = ny,
             pen = pen,
             hitX = hitX,
-            hitY = hitY
+            hitY = hitY,
+            edge = edge
         }
     else
         rec.col = col
@@ -1469,6 +1693,9 @@ local function recordSegmentHit(segHits, link, col, nx, ny, pen, hitX, hitY)
         rec.pen = rec.pen + pen
         rec.hitX = hitX
         rec.hitY = hitY
+        if edge then
+            rec.edge = edge
+        end
     end
 end
 
@@ -1483,12 +1710,12 @@ function Cloth:applyHandGrabStep(cx, cy, mainGrip, clusterGrip, colliders, nodeH
         local tx = n.x + (cx - n.x) * mainGrip
         local ty = n.y + (cy - n.y) * mainGrip
         if n.collidable and colliders and #colliders > 0 then
-            local nxPos, nyPos, blocked, bnx, bny, hitCol, pen = sweepNodeMove(sx, sy, tx, ty, self.nodeRadius, colliders)
+            local nxPos, nyPos, blocked, bnx, bny, hitCol, pen, hitEdge = sweepNodeMove(sx, sy, tx, ty, self.nodeRadius, colliders)
             n.x, n.y = nxPos, nyPos
             n.blocked = blocked
             n.blockNx, n.blockNy = bnx, bny
             if blocked and hitCol and nodeHits then
-                recordNodeHit(nodeHits, n, hitCol, bnx, bny, math.max(1, pen))
+                recordNodeHit(nodeHits, n, hitCol, bnx, bny, math.max(1, pen), hitEdge)
             end
         else
             n.x, n.y = tx, ty
@@ -1501,12 +1728,12 @@ function Cloth:applyHandGrabStep(cx, cy, mainGrip, clusterGrip, colliders, nodeH
             local tx = nb.x + (cx - nb.x) * clusterGrip
             local ty = nb.y + (cy - nb.y) * clusterGrip
             if nb.collidable and colliders and #colliders > 0 then
-                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen = sweepNodeMove(sx, sy, tx, ty, self.nodeRadius, colliders)
+                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen, hitEdge = sweepNodeMove(sx, sy, tx, ty, self.nodeRadius, colliders)
                 nb.x, nb.y = nxPos, nyPos
                 nb.blocked = blocked
                 nb.blockNx, nb.blockNy = bnx, bny
                 if blocked and hitCol and nodeHits then
-                    recordNodeHit(nodeHits, nb, hitCol, bnx, bny, math.max(1, pen))
+                    recordNodeHit(nodeHits, nb, hitCol, bnx, bny, math.max(1, pen), hitEdge)
                 end
             else
                 nb.x, nb.y = tx, ty
@@ -1549,6 +1776,7 @@ end
 
 function Cloth:solveConstraintPass(allowTear, hardMaxOnly)
     local stiff = self.stiffness
+    local maxStretch = self.maxStretchFactor or self.maxStretchRatio
     for _, link in ipairs(self.links) do
         if not link.broken then
             local a = link.a
@@ -1562,10 +1790,10 @@ function Cloth:solveConstraintPass(allowTear, hardMaxOnly)
 
                 if allowTear and self.breakable and (self.drapeSettleTime <= 0) and strain >= self.tearThreshold then
                     self:tearLink(link, strain)
-                elseif (not hardMaxOnly) or ((not self.breakable) and strain > self.maxStretchRatio) then
+                elseif (not hardMaxOnly) or ((not self.breakable) and strain > maxStretch) then
                     local diff
-                    if (not self.breakable) and strain > self.maxStretchRatio then
-                        local excessDist = dist - link.restLength * self.maxStretchRatio
+                    if (not self.breakable) and strain > maxStretch then
+                        local excessDist = dist - link.restLength * maxStretch
                         diff = excessDist / dist
                         if not hardMaxOnly then
                             diff = math.max(((dist - link.restLength) / dist) * stiff, diff)
@@ -1612,24 +1840,24 @@ function Cloth:resolveHardNodeCollisions(colliders, useIterSweep, nodeHits)
     for _, node in ipairs(self.nodes) do
         if node.collidable and (not node.pinned) and (not node.snag) then
             if useIterSweep then
-                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen = sweepNodeMove(
+                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen, hitEdge = sweepNodeMove(
                     node.iterX, node.iterY, node.x, node.y, nr, colliders
                 )
                 node.x, node.y = nxPos, nyPos
                 node.blocked = blocked
                 node.blockNx, node.blockNy = bnx, bny
                 if blocked and hitCol and nodeHits then
-                    recordNodeHit(nodeHits, node, hitCol, bnx, bny, math.max(0.5, pen))
+                    recordNodeHit(nodeHits, node, hitCol, bnx, bny, math.max(0.5, pen), hitEdge)
                 end
             else
                 for _, col in ipairs(colliders) do
-                    local pushed, px, py, pen, pnx, pny = projectPointOutOfCollider(node.x, node.y, nr, col)
+                    local pushed, px, py, pen, pnx, pny, hitEdge = projectPointOutOfCollider(node.x, node.y, nr, col)
                     if pushed then
                         node.x, node.y = px, py
                         node.blocked = true
                         node.blockNx, node.blockNy = pnx, pny
                         if nodeHits then
-                            recordNodeHit(nodeHits, node, col, pnx, pny, pen)
+                            recordNodeHit(nodeHits, node, col, pnx, pny, pen, hitEdge)
                         end
                     end
                 end
@@ -1654,35 +1882,35 @@ function Cloth:resolveHardSegmentCollisions(colliders, useIterPrev, segHits, nod
             local prevBy = useIterPrev and b.iterY or nil
 
             for _, col in ipairs(colliders) do
-                local pushed, nx, ny, pen, hitX, hitY = projectSegmentOutOfCollider(
+                local pushed, nx, ny, pen, hitX, hitY, hitEdge = projectSegmentOutOfCollider(
                     a, b, prevAx, prevAy, prevBx, prevBy, sr, col
                 )
                 if pushed then
                     if segHits then
-                        recordSegmentHit(segHits, link, col, nx, ny, pen, hitX, hitY)
+                        recordSegmentHit(segHits, link, col, nx, ny, pen, hitX, hitY, hitEdge)
                     end
                     if a.collidable and (not a.pinned) and (not a.snag) then
                         for _, c2 in ipairs(colliders) do
-                            local pA, pxA, pyA, penA, pnxA, pnyA = projectPointOutOfCollider(a.x, a.y, nr, c2)
+                            local pA, pxA, pyA, penA, pnxA, pnyA, pEdgeA = projectPointOutOfCollider(a.x, a.y, nr, c2)
                             if pA then
                                 a.x, a.y = pxA, pyA
                                 a.blocked = true
                                 a.blockNx, a.blockNy = pnxA, pnyA
                                 if nodeHits then
-                                    recordNodeHit(nodeHits, a, c2, pnxA, pnyA, penA)
+                                    recordNodeHit(nodeHits, a, c2, pnxA, pnyA, penA, pEdgeA)
                                 end
                             end
                         end
                     end
                     if b.collidable and (not b.pinned) and (not b.snag) then
                         for _, c2 in ipairs(colliders) do
-                            local pB, pxB, pyB, penB, pnxB, pnyB = projectPointOutOfCollider(b.x, b.y, nr, c2)
+                            local pB, pxB, pyB, penB, pnxB, pnyB, pEdgeB = projectPointOutOfCollider(b.x, b.y, nr, c2)
                             if pB then
                                 b.x, b.y = pxB, pyB
                                 b.blocked = true
                                 b.blockNx, b.blockNy = pnxB, pnyB
                                 if nodeHits then
-                                    recordNodeHit(nodeHits, b, c2, pnxB, pnyB, penB)
+                                    recordNodeHit(nodeHits, b, c2, pnxB, pnyB, penB, pEdgeB)
                                 end
                             end
                         end
@@ -1716,10 +1944,14 @@ function Cloth:solveConstraints(dt, colliders)
     self.maxStrain = maxStrain
 end
 
-local function applyBilateralImpulse(col, nx, ny, pen, react, nodeScale, limbScale)
+local function applyBilateralImpulse(col, nx, ny, pen, react, nodeScale, limbScale, edge)
     if col.sourceType == "body" then
         if col.ref and col.ref.spring then
             col.ref.spring:impulse(-nx * pen * react * nodeScale, -ny * pen * react * nodeScale)
+        end
+    elseif col.sourceType == "body_poly" then
+        if col.ref and col.ref.applyEdgeImpulse and edge then
+            col.ref:applyEdgeImpulse(edge, -nx * pen * react * nodeScale, -ny * pen * react * nodeScale)
         end
     elseif col.sourceType == "part" then
         if col.ref then
@@ -1735,7 +1967,7 @@ local function applyBilateralImpulse(col, nx, ny, pen, react, nodeScale, limbSca
     end
 end
 
-function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits)
+function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits, colliders)
     local contacts = 0
     local maxSlideSpeed = 0
     local slideX, slideY = 0, 0
@@ -1749,7 +1981,7 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits)
         local nx, ny = rec.nx, rec.ny
         local pen = math.min(rec.pen, 28)
 
-        -- Strip remaining inward normal velocity & apply tangential surface friction once per frame
+        -- Strip remaining inward normal velocity & project previous position outside collider
         local rvx = vx - (col.vx or 0)
         local rvy = vy - (col.vy or 0)
         local vn = rvx * nx + rvy * ny
@@ -1758,6 +1990,17 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits)
             local corrY = -vn * ny * dt
             node.oldX = node.oldX - corrX
             node.oldY = node.oldY - corrY
+        end
+
+        if colliders then
+            for _, cPrev in ipairs(colliders) do
+                if cPrev.kind == "polygon" then
+                    local pushedPrev, pxOld, pyOld = projectPointOutOfPolygon(node.oldX, node.oldY, self.nodeRadius, cPrev.poly)
+                    if pushedPrev then
+                        node.oldX, node.oldY = pxOld, pyOld
+                    end
+                end
+            end
         end
 
         local tx, ty = -ny, nx
@@ -1771,9 +2014,14 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits)
             local fric = clamp(1 - (col.snagFriction or 0.3) * 0.28, 0.4, 0.98)
             node.oldX = node.x - (node.x - node.oldX) * fric
             node.oldY = node.y - (node.y - node.oldY) * fric
+        elseif col.sourceType == "body_poly" then
+            local sf = rec.edge and rec.edge.snagFriction or 0.35
+            local fric = clamp(1 - sf * 0.28, 0.4, 0.98)
+            node.oldX = node.x - (node.x - node.oldX) * fric
+            node.oldY = node.y - (node.y - node.oldY) * fric
         end
 
-        applyBilateralImpulse(col, nx, ny, pen, react, 8, 0.08)
+        applyBilateralImpulse(col, nx, ny, pen, react, 8, 0.08, rec.edge)
 
         if self.snagEnabled and (not self.grabbedNode) and (not node.snag) then
             if col.sourceType == "body" then
@@ -1783,6 +2031,16 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits)
                             self.snagReleaseEffort, nx, ny) then
                         node.snag.offsetX = nx * minDist
                         node.snag.offsetY = ny * minDist
+                    end
+                end
+            elseif col.sourceType == "body_poly" and rec.edge then
+                local edge = rec.edge
+                if (edge.pinCloth or (edge.snagFriction or 0) >= self.snagFrictionThreshold) and tangSpeed >= 38 and math.random() < 0.08 then
+                    local bTarget = ((node.x - edge.a.x) ^ 2 + (node.y - edge.a.y) ^ 2 <= (node.x - edge.b.x) ^ 2 + (node.y - edge.b.y) ^ 2)
+                        and edge.a or edge.b
+                    if self:addSnag(node, bTarget.id, "body", node.x, node.y, self.snagReleaseEffort, nx, ny) then
+                        node.snag.offsetX = node.x - bTarget.x
+                        node.snag.offsetY = node.y - bTarget.y
                     end
                 end
             elseif col.sourceType == "part" then
@@ -1824,7 +2082,7 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits)
                 maxSlideSpeed = tangSpeed
                 slideX, slideY = rec.hitX, rec.hitY
             end
-            applyBilateralImpulse(col, rec.nx, rec.ny, pen, react, 6, 0.05)
+            applyBilateralImpulse(col, rec.nx, rec.ny, pen, react, 6, 0.05, rec.edge)
         end
     end
 
@@ -1865,7 +2123,7 @@ function Cloth:collideWithColliders(dt, bodyMesh, parts, limbs)
     local segHits = {}
     self:resolveHardNodeCollisions(colliders, false, nodeHits)
     self:resolveHardSegmentCollisions(colliders, false, segHits, nodeHits)
-    self:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits)
+    self:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits, colliders)
 end
 
 function Cloth:update(dt, ctx)
@@ -1907,14 +2165,14 @@ function Cloth:update(dt, ctx)
         -- Sweep external displacement (e.g. pullNode) against colliders before Verlet step
         if node.collidable and (not node.pinned) and (not node.snag) then
             if (node.x - node.safeX) ^ 2 + (node.y - node.safeY) ^ 2 > 1e-4 then
-                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen = sweepNodeMove(
+                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen, hitEdge = sweepNodeMove(
                     node.safeX, node.safeY, node.x, node.y, self.nodeRadius, colliders
                 )
                 node.x, node.y = nxPos, nyPos
                 node.blocked = blocked
                 node.blockNx, node.blockNy = bnx, bny
                 if blocked and hitCol then
-                    recordNodeHit(nodeHits, node, hitCol, bnx, bny, math.max(0.5, pen))
+                    recordNodeHit(nodeHits, node, hitCol, bnx, bny, math.max(0.5, pen), hitEdge)
                 end
             end
         end
@@ -1932,14 +2190,14 @@ function Cloth:update(dt, ctx)
             node.oldX = prevX
             node.oldY = prevY
             if node.collidable and #colliders > 0 then
-                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen = sweepNodeMove(
+                local nxPos, nyPos, blocked, bnx, bny, hitCol, pen, hitEdge = sweepNodeMove(
                     prevX, prevY, nextX, nextY, self.nodeRadius, colliders
                 )
                 node.x, node.y = nxPos, nyPos
                 node.blocked = blocked
                 node.blockNx, node.blockNy = bnx, bny
                 if blocked and hitCol then
-                    recordNodeHit(nodeHits, node, hitCol, bnx, bny, math.max(0.5, pen))
+                    recordNodeHit(nodeHits, node, hitCol, bnx, bny, math.max(0.5, pen), hitEdge)
                 end
             else
                 node.x, node.y = nextX, nextY
@@ -2046,9 +2304,19 @@ function Cloth:update(dt, ctx)
         })
     end
 
-    self:finalizeContactsAndReactions(clamped, ctx.bodyMesh, nodeHits, segHits)
+    self:finalizeContactsAndReactions(clamped, ctx.bodyMesh, nodeHits, segHits, colliders)
 
     for _, node in ipairs(self.nodes) do
+        if node.collidable and (not node.pinned) and (not node.snag) then
+            for _, col in ipairs(colliders) do
+                if col.kind == "polygon" then
+                    local pushedPrev, pxOld, pyOld = projectPointOutOfPolygon(node.oldX, node.oldY, self.nodeRadius, col.poly)
+                    if pushedPrev then
+                        node.oldX, node.oldY = pxOld, pyOld
+                    end
+                end
+            end
+        end
         node.safeX = node.x
         node.safeY = node.y
     end
