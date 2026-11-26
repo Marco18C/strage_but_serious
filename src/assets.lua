@@ -74,6 +74,32 @@ local function drawFaceGlyph(w, h, mood, accent)
     end
 end
 
+local function buildTaperedLimbPoly(w, h, sideA, sideB, shiftX)
+    local cx = w * 0.5 + (shiftX or 0)
+    local topY = 10
+    local botY = math.max(topY + 16, h - 10)
+    local span = botY - topY
+    local baseHalf = math.min(w * 0.24, 24)
+    local rTopA = baseHalf * sideA * 0.75
+    local rMidA = baseHalf * sideA * 1.10
+    local rBotA = baseHalf * sideA * 0.58
+    local rTopB = baseHalf * sideB * 0.72
+    local rMidB = baseHalf * sideB * 1.02
+    local rBotB = baseHalf * sideB * 0.56
+
+    local poly = {
+        w * 0.5 - rTopB, topY + span * 0.08,
+        w * 0.5, topY,
+        w * 0.5 + rTopA, topY + span * 0.08,
+        cx + rMidA, topY + span * 0.42,
+        cx * 0.5 + w * 0.25 + rBotA, botY - span * 0.12,
+        w * 0.5 + (shiftX or 0) * 0.55, botY,
+        cx * 0.5 + w * 0.25 - rBotB, botY - span * 0.12,
+        cx - rMidB, topY + span * 0.42
+    }
+    return poly, w * 0.5, topY, botY, span, rMidA, rMidB
+end
+
 local function createPlaceholderCanvas(key, w, h, opts)
     ensureFonts()
     opts = opts or {}
@@ -177,30 +203,9 @@ local function createPlaceholderCanvas(key, w, h, opts)
         love.graphics.line(cx + archRx * 0.92, pad + coverH, w - pad, pad + coverH)
         love.graphics.arc("line", "open", cx, archY + archRy * 0.72, archRx * 0.92, math.pi, math.pi * 2)
     elseif shape == "limb_segment" then
-        local cx = w * 0.5
-        local topY = 10
-        local botY = math.max(topY + 16, h - 10)
-        local span = botY - topY
         local sideA = opts.sideAScale or 1.3
         local sideB = opts.sideBScale or 0.9
-        local baseHalf = math.min(w * 0.24, 24)
-        local rTopA = baseHalf * sideA * 0.75
-        local rMidA = baseHalf * sideA * 1.10
-        local rBotA = baseHalf * sideA * 0.58
-        local rTopB = baseHalf * sideB * 0.72
-        local rMidB = baseHalf * sideB * 1.02
-        local rBotB = baseHalf * sideB * 0.56
-
-        local poly = {
-            cx - rTopB, topY + span * 0.08,
-            cx, topY,
-            cx + rTopA, topY + span * 0.08,
-            cx + rMidA, topY + span * 0.42,
-            cx + rBotA, botY - span * 0.12,
-            cx, botY,
-            cx - rBotB, botY - span * 0.12,
-            cx - rMidB, topY + span * 0.42
-        }
+        local poly, cx, topY, botY, span, rMidA, rMidB = buildTaperedLimbPoly(w, h, sideA, sideB, 0)
 
         love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or 0.94)
         love.graphics.polygon("fill", poly)
@@ -217,23 +222,36 @@ local function createPlaceholderCanvas(key, w, h, opts)
         love.graphics.circle("line", cx, topY + 4, 5)
         love.graphics.circle("line", cx, botY - 4, 4.5)
     elseif shape == "limb_smear" then
-        local cx = w * 0.5
-        local cy = h * 0.5
-        local rx = w * 0.44
-        local ry = h * 0.42
+        local sideA = opts.sideAScale or 1.3
+        local sideB = opts.sideBScale or 0.9
+        local trailSpan = math.min(w * 0.14, 14)
 
+        -- Ghosted motion trails anchored at the same top pivot so silhouette stays intact
+        local ghostL = buildTaperedLimbPoly(w, h, sideA * 0.92, sideB * 0.92, -trailSpan)
+        local ghostR = buildTaperedLimbPoly(w, h, sideA * 0.92, sideB * 0.92, trailSpan)
+        love.graphics.setColor(bg[1], bg[2], bg[3], 0.28)
+        love.graphics.polygon("fill", ghostL)
+        love.graphics.polygon("fill", ghostR)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.36)
+        love.graphics.setLineWidth(1.5)
+        love.graphics.polygon("line", ghostL)
+        love.graphics.polygon("line", ghostR)
+
+        -- Primary stretched limb volume
+        local poly, cx, topY, botY, span, rMidA, rMidB = buildTaperedLimbPoly(w, h, sideA, sideB, 0)
+        love.graphics.setColor(bg[1], bg[2], bg[3], (bg[4] or 0.94) * 0.88)
+        love.graphics.polygon("fill", poly)
         love.graphics.setColor(accent[1], accent[2], accent[3], 0.22)
-        love.graphics.ellipse("fill", cx, cy, rx, ry)
-        love.graphics.setColor(bg[1], bg[2], bg[3], 0.65)
-        love.graphics.arc("fill", "pie", cx - rx * 0.12, cy, rx * 0.92, -0.45 * math.pi, 0.45 * math.pi)
-        love.graphics.setColor(accent[1], accent[2], accent[3], 0.88)
-        love.graphics.setLineWidth(3.2)
-        love.graphics.arc("line", "open", cx - rx * 0.18, cy, rx * 0.88, -0.42 * math.pi, 0.42 * math.pi)
-        love.graphics.setLineWidth(2.2)
-        love.graphics.arc("line", "open", cx, cy, rx * 0.66, -0.38 * math.pi, 0.38 * math.pi)
-        love.graphics.setColor(1, 1, 1, 0.72)
-        love.graphics.line(cx - rx * 0.65, cy - ry * 0.48, cx + rx * 0.62, cy - ry * 0.30)
-        love.graphics.line(cx - rx * 0.70, cy + ry * 0.42, cx + rx * 0.58, cy + ry * 0.28)
+        love.graphics.ellipse("fill", cx + (rMidA - rMidB) * 0.25, topY + span * 0.42, (rMidA + rMidB) * 0.38, span * 0.30)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.92)
+        love.graphics.setLineWidth(2.4)
+        love.graphics.polygon("line", poly)
+
+        -- Curved motion streaks hugging the limb volume
+        love.graphics.setColor(1, 1, 1, 0.55)
+        love.graphics.setLineWidth(1.6)
+        love.graphics.arc("line", "open", cx, topY + 4, span * 0.62, math.pi * 0.38, math.pi * 0.62)
+        love.graphics.arc("line", "open", cx, topY + 4, span * 0.82, math.pi * 0.40, math.pi * 0.60)
     elseif shape == "body_mesh" then
         local cx = w * 0.5
         local poly = {

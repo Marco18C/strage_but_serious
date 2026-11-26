@@ -15,18 +15,28 @@ extern float uTime;
 extern float uSmear;
 
 vec4 effect(vec4 color, Image tex, vec2 texCoords, vec2 screenCoords) {
-    float env = sin(clamp(texCoords.y, 0.0, 1.0) * 3.14159265);
-    float wA = smoothstep(0.35, 0.95, texCoords.x);
-    float wB = smoothstep(0.65, 0.05, texCoords.x);
+    float tx = clamp(texCoords.x, 0.0, 1.0);
+    float ty = clamp(texCoords.y, 0.0, 1.0);
+    float env = sin(tx * 3.14159265) * sin(ty * 3.14159265);
 
-    vec2 offset = (uSideAOffset * wA + uSideBOffset * wB) * env;
+    float wA = smoothstep(0.15, 0.85, tx);
+    float wB = 1.0 - wA;
+
+    vec2 sA = clamp(uSideAOffset, vec2(-0.10), vec2(0.10));
+    vec2 sB = clamp(uSideBOffset, vec2(-0.10), vec2(0.10));
+    vec2 midOff = (sA + sB) * 0.5;
+    vec2 diffHalf = clamp((sA - sB) * 0.5, vec2(-0.05), vec2(0.05));
+    vec2 offset = (midOff + diffHalf * (wA - wB)) * env;
+
     vec2 centered = texCoords - vec2(0.5, 0.5);
-    vec2 bulgeWarp = centered * (uBulge * env * 0.22);
-    float asymShift = uAsymmetry * env * 0.05;
-    float smearWave = sin(texCoords.y * 16.0 + uTime * 28.0) * 0.03 * uSmear * env;
+    float bulge = clamp(uBulge, -0.35, 0.35);
+    vec2 bulgeWarp = centered * (bulge * env * 0.10);
+
+    float asymShift = clamp(uAsymmetry, -0.4, 0.4) * env * 0.03;
+    float smearBend = env * sin(uTime * 14.0) * 0.010 * clamp(uSmear, 0.0, 1.0);
 
     vec2 uv = texCoords - offset - bulgeWarp;
-    uv.x = uv.x - asymShift + smearWave;
+    uv.x = uv.x - asymShift + smearBend;
 
     if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {
         return vec4(0.0);

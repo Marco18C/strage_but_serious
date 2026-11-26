@@ -11,6 +11,13 @@ local function clamp(v, lo, hi)
     return v
 end
 
+local function softLimit(v, limit)
+    if limit <= 0 then
+        return 0
+    end
+    return v / (1 + math.abs(v) / limit)
+end
+
 local function closestPointOnSegment(px, py, x1, y1, x2, y2)
     local vx = x2 - x1
     local vy = y2 - y1
@@ -153,7 +160,12 @@ function Limb.new(opts)
             },
             activeVariant = self.multiTextureEnabled and "front" or "single",
             activeTextureKey = nil,
-            smearTimer = 0
+            smearTimer = 0,
+            shaderAx = 0,
+            shaderAy = 0,
+            shaderBx = 0,
+            shaderBy = 0,
+            shaderSmear = 0
         }
     end
 
@@ -280,7 +292,12 @@ function Limb:getSegmentState(segIdx)
         sideBScale = seg.sideBScale,
         activeVariant = seg.activeVariant,
         activeTextureKey = seg.activeTextureKey,
-        smearActive = (seg.smearTimer > 0)
+        smearActive = (seg.smearTimer > 0),
+        shaderAx = seg.shaderAx,
+        shaderAy = seg.shaderAy,
+        shaderBx = seg.shaderBx,
+        shaderBy = seg.shaderBy,
+        shaderSmear = seg.shaderSmear
     }
 end
 
@@ -406,7 +423,8 @@ function Limb:update(dt, entity, bodyMesh)
 
     for idx, seg in ipairs(self.segments) do
         if idx > 1 then
-            seg.angleSpring:impulse(-parentAngAccel * seg.inertiaCoupling * clamped)
+            local safeParentAccel = clamp(parentAngAccel, -55, 55)
+            seg.angleSpring:impulse(-safeParentAccel * seg.inertiaCoupling * clamped)
         end
 
         local jAngle = seg.angleSpring:update(clamped)
@@ -414,7 +432,7 @@ function Limb:update(dt, entity, bodyMesh)
         local prevAngularVel = seg.angularVel
         seg.angularVel = (worldAngle - seg.prevAngle) / clamped
         seg.prevAngle = worldAngle
-        local angAccel = (seg.angularVel - prevAngularVel) / clamped
+        local angAccel = clamp((seg.angularVel - prevAngularVel) / clamped, -55, 55)
 
         seg.worldAngle = worldAngle
         seg.x0 = px
@@ -432,8 +450,8 @@ function Limb:update(dt, entity, bodyMesh)
         seg.prevMidX = midX
         seg.prevMidY = midY
 
-        local ax = (seg.vx - prevVx) / clamped
-        local ay = (seg.vy - prevVy) / clamped
+        local ax = clamp((seg.vx - prevVx) / clamped, -2200, 2200)
+        local ay = clamp((seg.vy - prevVy) / clamped, -2200, 2200)
 
         -- Bone tangent (tx, ty) and right-hand normal (nx, ny)
         local tx = math.cos(worldAngle)
@@ -448,8 +466,14 @@ function Limb:update(dt, entity, bodyMesh)
         local sens = seg.massSensitivity
         seg.sideASpring:addForce(-accelLat * sens * seg.sideAScale, -accelAx * sens * seg.sideAScale)
         seg.sideBSpring:addForce(-accelLat * sens * seg.sideBScale, -accelAx * sens * seg.sideBScale)
-        seg.sideASpring:update(clamped)
-        seg.sideBSpring:update(clamped)
+        local curAx, curAy = seg.sideASpring:update(clamped)
+        local curBx, curBy = seg.sideBSpring:update(clamped)
+
+        local smoothAlpha = clamp(clamped * 24, 0, 1)
+        seg.shaderAx = seg.shaderAx + (curAx - seg.shaderAx) * smoothAlpha
+        seg.shaderAy = seg.shaderAy + (curAy - seg.shaderAy) * smoothAlpha
+        seg.shaderBx = seg.shaderBx + (curBx - seg.shaderBx) * smoothAlpha
+        seg.shaderBy = seg.shaderBy + (curBy - seg.shaderBy) * smoothAlpha
 
         local tipSpeed = math.sqrt(seg.vx * seg.vx + seg.vy * seg.vy)
         if math.abs(seg.angularVel) >= self.smearAngularThreshold or tipSpeed >= self.smearLinearThreshold then
@@ -457,6 +481,10 @@ function Limb:update(dt, entity, bodyMesh)
         else
             seg.smearTimer = math.max(0, seg.smearTimer - clamped)
         end
+
+        local targetSmear = (self.multiTextureEnabled and self.smearDuration > 0)
+            and clamp(seg.smearTimer / self.smearDuration, 0, 1) or 0
+        seg.shaderSmear = seg.shaderSmear + (targetSmear - seg.shaderSmear) * smoothAlpha
 
         if not self.multiTextureEnabled then
             seg.activeVariant = "single"
@@ -508,21 +536,20 @@ function Limb:draw(debugMode)
 
         local usedShader = false
         if self.shader and self.shaderEnabled then
-            local ax, ay = seg.sideASpring:getPosition()
-            local bx, by = seg.sideBSpring:getPosition()
-            local uxA = clamp(ax / math.max(1, segW), -0.35, 0.35)
-            local uyA = clamp(ay / math.max(1, segH), -0.35, 0.35)
-            local uxB = clamp(bx / math.max(1, segW), -0.35, 0.35)
-            local uyB = clamp(by / math.max(1, segH), -0.35, 0.35)
-            local bulge = clamp((ax - bx) / 36, -0.5, 0.5)
-            local asym = clamp((seg.sideAScale - seg.sideBScale) * 0.25, -0.5, 0.5)
+            local maxUv = 0.14
+            local uxA = softLimit(seg.shaderAx / math.max(1, segW), maxUv)
+            local uyA = softLimit(seg.shaderAy / math.max(1, segH), maxUv)
+            local uxB = softLimit(seg.shaderBx / math.max(1, segW), maxUv)
+            local uyB = softLimit(seg.shaderBy / math.max(1, segH), maxUv)
+            local bulge = softLimit((seg.shaderAx - seg.shaderBx) / 56, 0.35)
+            local asym = clamp((seg.sideAScale - seg.sideBScale) * 0.25, -0.4, 0.4)
 
             self.shader:send("uSideAOffset", { uxA, uyA })
             self.shader:send("uSideBOffset", { uxB, uyB })
             self.shader:send("uBulge", bulge)
             self.shader:send("uAsymmetry", asym)
             self.shader:send("uTime", self.time)
-            self.shader:send("uSmear", isSmear and 1.0 or 0.0)
+            self.shader:send("uSmear", clamp(seg.shaderSmear, 0, 1))
             love.graphics.setShader(self.shader)
             usedShader = true
         end
