@@ -386,15 +386,15 @@ local prenda = Cloth.new({
     segmentRadius = 4,         -- radio físico por segmento colisionable
     enableShear = true,        -- enlaces diagonales anti-colapso
 
-    -- Colisión granular al nacer (ver sección 7.2)
+    -- Colisión granular al nacer (ver secciones 7.3 y 7.4)
     defaultNodeCollision = false,
     nodeCollisionMap = { ... },
     defaultSegmentCollision = false,
     segmentCollisionMap = { ... },
 
     -- Límite elástico vs rasgado
-    breakable = false,         -- false = estira hasta maxStretchRatio sin romperse
-    maxStretchRatio = 1.70,    -- elongación máxima cuando breakable = false
+    breakable = false,         -- false = estira hasta maxStretchRatio / maxStretchFactor sin romperse
+    maxStretchRatio = 1.70,    -- elongación máxima cuando breakable = false (alias: maxStretchFactor)
     tearThreshold = 1.85,      -- elongación de rotura cuando breakable = true
 
     -- Sistema de atoros ("snag") liberables
@@ -443,9 +443,82 @@ prenda:applyDrapeAnchors(bodyMesh)
 
 ---
 
-### 7.2 Cómo activar y desactivar nodos de la tela (colisión y estado)
+### 7.2 Cómo establecer la posición inicial de la tela
 
-Cada nodo (`node`) nace con una bandera booleana `node.collidable` resuelta en [`Cloth:resolveNodeCollision`](src/motor/cloth.lua#L756-L779).
+Al construir la malla en [`Cloth:buildGrid`](src/motor/cloth.lua#L1084-L1197), existen **tres formas** de fijar dónde aparece cada nodo de la tela al iniciar la escena (o al reiniciarla con `cloth:reset(bodyMesh)`):
+
+#### Opción A: Posición libre por centro y tamaño (`x`, `y`, `width`, `height`, sin `drapeAnchors`)
+
+Si no defines `drapeAnchors`, la cuadrícula nace centrada exactamente alrededor de `(x, y)` (internamente `spawnX = opts.x or 640`, `spawnY = opts.y or 300`):
+
+```lua
+local left = self.spawnX - self.width * 0.5
+local top  = self.spawnY - self.height * 0.5
+local dx   = self.width / (self.cols - 1)
+local dy   = self.height / (self.rows - 1)
+-- Cada nodo (col, row) queda en: (left + (col - 1) * dx, top + (row - 1) * dy)
+```
+
+- Como el simulador opera **sin gravedad**, una tela sin anclajes permanece exactamente en ese rectángulo inicial desde `(x - width/2, y - height/2)` hasta `(x + width/2, y + height/2)` hasta que la mano, una parte móvil, una extremidad o el `BodyMesh` la empujen.
+- Para reubicar su posición de reposo antes de un reinicio:
+  ```lua
+  prenda.spawnX = 640
+  prenda.spawnY = 410
+  prenda:reset() -- reconstruye la cuadrícula centrada en (spawnX, spawnY)
+  ```
+
+#### Opción B: Posición acoplada al cuerpo con `drapeAnchors` + `applyDrapeAnchors(bodyMesh)`
+
+Cuando la tela debe nacer colocada sobre el `BodyMesh`, añade `drapeAnchors` en `Cloth.new` y ejecuta `prenda:applyDrapeAnchors(bodyMesh)` justo después. [`Cloth:applyDrapeAnchors`](src/motor/cloth.lua#L1199-L1281) evalúa la posición mundial actual de cada `bodyNodeId` mediante `bodyMesh:getNodeWorldPosition(bodyNodeId)` y suma `offsetX`, `offsetY`:
+
+```lua
+local prenda = Cloth.new({
+    id = "prenda_superior",
+    x = 640, y = 308,          -- respaldo si falla o falta bodyMesh
+    cols = 7, rows = 6,
+    width = 186, height = 100,
+    drapeAnchors = {
+        { col = 1, row = 1, bodyNodeId = "shoulder_l", offsetX = -14, offsetY = -28, effortMultiplier = 1.0, nx = -0.8, ny = -0.6 },
+        { col = 7, row = 1, bodyNodeId = "shoulder_r", offsetX = 14,  offsetY = -28, effortMultiplier = 1.0, nx = 0.8,  ny = -0.6 }
+    }
+})
+prenda:applyDrapeAnchors(bodyMesh)
+```
+
+Comportamiento exacto según la cantidad de anclajes:
+- **Con 2 o más anclajes:** los ordena de menor a mayor `col`, toma el primer y último anclaje como extremos y **reemplaza la posición inicial de toda la cuadrícula** (sobrescribe `x` y `width` horizontales) interpolando linealmente entre ambos extremos y manteniendo el paso vertical `rowStep = height / (rows - 1)`:
+  - `gx = leftA.ax + spanX * t`, `gy = leftA.ay + spanY * t + (row - 1) * rowStep` (con `t = (col - leftA.anc.col) / colSpan`).
+  - Recalcula `link.restLength` de todos los enlaces para que la tela arranque sin tensión (`strain = 1.0`).
+- **Con 1 solo anclaje:** el resto de los nodos conserva las coordenadas calculadas con `x`, `y`, `width`, `height`, y únicamente el nodo indicado pasa al punto resuelto del anclaje.
+- **Sujeción inicial y estabilización:** cada anclaje se fija como un *snag* silencioso (`silent = true`, no requiere `node.collidable == true`) y activa `drapeSettleTime = 0.20` s para estabilizar sin disparar eventos falsos.
+- Aunque `needsDrapeSync = true` vuelve a sincronizar en el primer `Cloth.updateAll`, llamar manualmente a `prenda:applyDrapeAnchors(bodyMesh)` tras instanciar garantiza que la tela ya esté en su sitio desde el primer `draw()`. Para reiniciar la prenda manteniendo sus anclajes, usa `prenda:reset(bodyMesh)`.
+
+> [!TIP]
+> Para mover una prenda anclada **más arriba, más abajo o hacia los lados** sin editar los nodos del `BodyMesh`, ajusta `offsetX` y `offsetY` dentro de cada entrada de `drapeAnchors`. Si el `BodyMesh` usa polígono cerrado (`usePolygonNodeColliders = true`), asegúrate de que los `offsetX`/`offsetY` de los extremos colisionables queden **fuera** del contorno del torso para evitar empujes iniciales bruscos.
+
+#### Opción C: Posicionamiento manual nodo por nodo (traslación o forma personalizada)
+
+Si necesitas desplazar la malla manualmente después de `Cloth.new(...)` o darle una silueta inicial no rectangular, actualiza también las copias internas de integración Verlet y del barrido anti-tuneleo (`oldX/Y`, `safeX/Y`, `iterX/Y`):
+
+```lua
+local function moverTelaCompleta(cloth, deltaX, deltaY)
+    for _, n in ipairs(cloth.nodes) do
+        n.x = n.x + deltaX
+        n.y = n.y + deltaY
+        n.oldX, n.oldY = n.x, n.y
+        n.safeX, n.safeY = n.x, n.y
+        n.iterX, n.iterY = n.x, n.y
+    end
+end
+```
+
+Si modificas la distancia relativa entre nodos individuales (y no solo una traslación rígida), recalcula `link.restLength = math.max(4, math.sqrt((link.b.x - link.a.x)^2 + (link.b.y - link.a.y)^2))` en `cloth.links` para que la tela no se contraiga ni se estire violentamente en el primer sub-paso.
+
+---
+
+### 7.3 Cómo activar y desactivar nodos de la tela (colisión y estado)
+
+Cada nodo (`node`) nace con una bandera booleana `node.collidable` resuelta en [`Cloth:resolveNodeCollision`](src/motor/cloth.lua#L978-L1001).
 
 - **Si `node.collidable == true`:** el nodo evalúa barrido continuo (*swept CCD*), colisión dura y atoros contra `BodyMesh`, `PartObject` (excepto `"capsula_cavidad"`) y `Limb`. **Nunca** puede atravesar un obstáculo por fuerte o rápido que se jale.
 - **Si `node.collidable == false`:** el nodo participa en la malla elástica (resortes, agarre con mano, dibujo del mesh), pero atraviesa libremente los colisionadores sin provocar rebotes ni saltos sobre el cuerpo.
@@ -527,9 +600,9 @@ prenda:releaseAllSnags("manual")
 
 ---
 
-### 7.3 Cómo activar y desactivar segmentos (enlaces) de la tela
+### 7.4 Cómo activar y desactivar segmentos (enlaces) de la tela
 
-Cada enlace entre dos nodos (`link.a`, `link.b`) tiene `link.collidable` (por defecto `defaultSegmentCollision = false`), evaluado en [`Cloth:resolveSegmentCollision`](src/motor/cloth.lua#L781-L807).
+Cada enlace entre dos nodos (`link.a`, `link.b`) tiene `link.collidable` (por defecto `defaultSegmentCollision = false`), evaluado en [`Cloth:resolveSegmentCollision`](src/motor/cloth.lua#L1003-L1029).
 
 #### Al crear la tela (`defaultSegmentCollision` + `segmentCollisionMap`)
 
@@ -569,7 +642,7 @@ local segActivos, segTotal = prenda:getSegmentCollisionCount()
 > - Coloca `drapeAnchors` fuera del radio de los nodos guía (`radius` + `nodeRadius`) para que la tela no nazca incrustada dentro de un colisionador.
 > - Deja `defaultNodeCollision = false` y `defaultSegmentCollision = false` en la zona central que reposa sobre el torso, activando `true` en bordes inferiores, dobladillos o zonas diseñadas para envolver, chocar o atorarse. Así evitas vibraciones al descansar sobre los nodos internos y garantizas no-penetración absoluta donde el borde interactúa con partes y extremidades.
 
-### 7.4 Comportamiento físico bajo tirones extremos
+### 7.5 Comportamiento físico bajo tirones extremos
 
 El *solver* de [src/motor/cloth.lua](src/motor/cloth.lua) garantiza físicamente que:
 1. **Ningún nodo o segmento colisionable atraviesa obstáculos:** cada movimiento (externo, Verlet, agarre de mano sub-escalado y cada iteración de restricciones) pasa por barrido continuo y proyección dura.

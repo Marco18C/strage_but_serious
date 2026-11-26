@@ -49,6 +49,9 @@ function love.load()
     keybindSetup = KeybindSetup.new({
         virtualW = VIRTUAL_W,
         virtualH = VIRTUAL_H,
+        saveFile = "keybinds.cfg",
+        autoLoad = true,
+        autoSave = true,
         startActive = true,
         onComplete = function(bindings)
             if scene then
@@ -56,6 +59,9 @@ function love.load()
             end
         end
     })
+    if keybindSetup:isCompleted() and keybindSetup:getBindings() then
+        scene:applyKeybindings(keybindSetup:getBindings())
+    end
 end
 
 function love.resize(w, h)

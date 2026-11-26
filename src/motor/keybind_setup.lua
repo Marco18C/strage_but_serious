@@ -17,6 +17,64 @@ local function clamp(v, lo, hi)
     return v
 end
 
+local function trim(s)
+    return (tostring(s or ""):gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function isValidBindingList(list, slotCount, baseInput)
+    if type(list) ~= "table" or #list ~= slotCount then
+        return false
+    end
+    local seen = {}
+    for i = 1, slotCount do
+        local tok = list[i]
+        if type(tok) ~= "string" then
+            return false
+        end
+        tok = trim(tok)
+        if tok == "" or tok == baseInput or RESERVED_KEYS[tok] or seen[tok] then
+            return false
+        end
+        seen[tok] = true
+    end
+    return true
+end
+
+local function serializeBindings(bindings, baseInput)
+    local lines = {
+        "version=1",
+        "base=" .. tostring(baseInput or "space")
+    }
+    for i, tok in ipairs(bindings) do
+        lines[#lines + 1] = string.format("slot%d=%s", i, tostring(tok))
+    end
+    return table.concat(lines, "\n") .. "\n"
+end
+
+local function parseBindings(content, slotCount, baseInput)
+    if type(content) ~= "string" or content == "" then
+        return nil
+    end
+    local slots = {}
+    for line in content:gmatch("[^\r\n]+") do
+        local k, v = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+        if k then
+            local idx = k:match("^slot(%d+)$")
+            if idx then
+                slots[tonumber(idx)] = trim(v)
+            end
+        end
+    end
+    local ordered = {}
+    for i = 1, slotCount do
+        ordered[i] = slots[i]
+    end
+    if not isValidBindingList(ordered, slotCount, baseInput) then
+        return nil
+    end
+    return ordered
+end
+
 function KeybindSetup.formatInput(token, short)
     if not token then
         return "---"
@@ -85,6 +143,12 @@ function KeybindSetup.new(opts)
         toastDuration = opts.toastDuration or 2.8,
         toastAlpha = 0,
 
+        saveFile = opts.saveFile or "keybinds.cfg",
+        savePath = opts.savePath or nil,
+        autoSave = (opts.autoSave ~= false) and (opts.saveFile ~= nil or opts.savePath ~= nil or opts.autoSave == true),
+        autoLoad = (opts.autoLoad == true),
+        loadedFromSave = false,
+
         modalRect = { x = mx, y = my, w = modalW, h = modalH },
         resetBtnRect = { x = mx + modalW - 228, y = my + modalH - 54, w = 200, h = 34 },
 
@@ -95,7 +159,95 @@ function KeybindSetup.new(opts)
         fontToast = love.graphics.newFont(19)
     }, KeybindSetup)
 
+    if self.autoLoad then
+        local loaded = self:loadFromFile()
+        if loaded then
+            self.slots = { loaded[1], loaded[2], loaded[3], loaded[4], loaded[5] }
+            self.bindings = { loaded[1], loaded[2], loaded[3], loaded[4], loaded[5] }
+            self.completed = true
+            self.active = false
+            self.loadedFromSave = true
+            self.statusType = "ok"
+            self.statusMessage = "Controles cargados desde archivo guardado."
+        end
+    end
+
     return self
+end
+
+function KeybindSetup:saveToFile(filename)
+    if not isValidBindingList(self.bindings, self.slotCount, self.baseInput) then
+        return false, "invalid_bindings"
+    end
+    local payload = serializeBindings(self.bindings, self.baseInput)
+    if self.savePath and (not filename) then
+        local f, err = io.open(self.savePath, "wb")
+        if not f then
+            return false, err
+        end
+        f:write(payload)
+        f:close()
+        return true
+    end
+    if (not love) or (not love.filesystem) then
+        return false, "no_filesystem"
+    end
+    local path = filename or self.saveFile
+    return love.filesystem.write(path, payload)
+end
+
+function KeybindSetup:loadFromFile(filename)
+    if self.savePath and (not filename) then
+        local f = io.open(self.savePath, "rb")
+        if not f then
+            return nil
+        end
+        local content = f:read("*a")
+        f:close()
+        return parseBindings(content, self.slotCount, self.baseInput)
+    end
+    if (not love) or (not love.filesystem) then
+        return nil
+    end
+    local path = filename or self.saveFile
+    if not love.filesystem.getInfo(path, "file") then
+        return nil
+    end
+    local content = love.filesystem.read(path)
+    return parseBindings(content, self.slotCount, self.baseInput)
+end
+
+function KeybindSetup:deleteSaveFile(filename)
+    if self.savePath and (not filename) then
+        os.remove(self.savePath)
+        return true
+    end
+    if (not love) or (not love.filesystem) then
+        return false
+    end
+    local path = filename or self.saveFile
+    if love.filesystem.getInfo(path, "file") then
+        return love.filesystem.remove(path)
+    end
+    return true
+end
+
+function KeybindSetup:hasSavedBindings(filename)
+    return self:loadFromFile(filename) ~= nil
+end
+
+function KeybindSetup:isLoadedFromSave()
+    return self.loadedFromSave == true
+end
+
+function KeybindSetup:getSaveFilePath()
+    if self.savePath then
+        return self.savePath
+    end
+    if love and love.filesystem and love.filesystem.getSaveDirectory then
+        return love.filesystem.getSaveDirectory() .. "/" .. tostring(self.saveFile)
+    end
+    return tostring(self.saveFile)
 end
 
 function KeybindSetup:isActive()
@@ -311,6 +463,9 @@ function KeybindSetup:handleVerifyPress(token)
         self.statusMessage = self.toastText
         self.toastTimer = self.toastDuration
         self.toastAlpha = 1.0
+        if self.autoSave then
+            self:saveToFile()
+        end
         if self.onComplete then
             self.onComplete(self:getBindings())
         end
