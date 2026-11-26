@@ -407,7 +407,9 @@ local prenda = Cloth.new({
 
     -- Agarre con la mano y reacción bilateral
     grabRadius = 40,
-    grabMinFingers = 1,        -- mínimo de dedos extendidos para agarrar
+    grabRequireContracted = false,    -- false = exige dedos extendidos; true = exige dedos contraídos (mutuamente excluyente)
+    grabMinExtendedFingers = 1,       -- mínimo de dedos extendidos cuando grabRequireContracted == false (alias: grabMinFingers)
+    grabMinContractedFingers = 1,     -- mínimo de dedos contraídos cuando grabRequireContracted == true (alias: grabMinClosedFingers)
     grabStrength = 0.78,
     reactionForce = 0.42,      -- fuerza de empuje de retorno hacia BodyMesh/Part/Limb
 

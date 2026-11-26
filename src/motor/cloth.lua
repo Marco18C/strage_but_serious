@@ -686,7 +686,10 @@ function Cloth.new(opts)
         needsDrapeSync = (opts.drapeAnchors ~= nil),
 
         grabRadius = opts.grabRadius or 40,
-        grabMinFingers = opts.grabMinFingers or 1,
+        grabMinFingers = math.max(0, opts.grabMinExtendedFingers or opts.grabMinFingers or 1),
+        grabMinExtendedFingers = math.max(0, opts.grabMinExtendedFingers or opts.grabMinFingers or 1),
+        grabMinContractedFingers = math.max(0, opts.grabMinContractedFingers or opts.grabMinClosedFingers or 1),
+        grabRequireContracted = (opts.grabRequireContracted == true),
         grabStrength = clamp(opts.grabStrength or 0.78, 0.1, 1.0),
         reactionForce = opts.reactionForce or 0.42,
 
@@ -1345,21 +1348,58 @@ function Cloth:updateSnags(dt, hand, bodyMesh, parts, limbs)
     self.snagCount = activeSnags
 end
 
+function Cloth:setGrabConfig(opts)
+    if not opts then
+        return self
+    end
+    if opts.grabRequireContracted ~= nil then
+        self.grabRequireContracted = (opts.grabRequireContracted == true)
+    elseif opts.requireContracted ~= nil then
+        self.grabRequireContracted = (opts.requireContracted == true)
+    end
+    local minExt = opts.grabMinExtendedFingers or opts.minExtended or opts.grabMinFingers
+    if minExt ~= nil then
+        local v = math.max(0, minExt)
+        self.grabMinExtendedFingers = v
+        self.grabMinFingers = v
+    end
+    local minCont = opts.grabMinContractedFingers or opts.minContracted or opts.grabMinClosedFingers
+    if minCont ~= nil then
+        self.grabMinContractedFingers = math.max(0, minCont)
+    end
+    if opts.grabRadius ~= nil then
+        self.grabRadius = math.max(4, opts.grabRadius)
+    end
+    if opts.grabStrength ~= nil then
+        self.grabStrength = clamp(opts.grabStrength, 0.1, 1.0)
+    end
+    return self
+end
+
+function Cloth:canHandGrab(hand)
+    if (not hand) or (not hand:isInContact()) or hand:isPositionConstrained() then
+        return false, 0
+    end
+    if self.grabRequireContracted == true then
+        local closedCount = hand:getClosedCount()
+        local minReq = self.grabMinContractedFingers or 1
+        return (closedCount >= minReq), closedCount
+    else
+        local extCount = hand:getExtendedCount()
+        local minReq = self.grabMinExtendedFingers or self.grabMinFingers or 1
+        return (extCount >= minReq), extCount
+    end
+end
+
 function Cloth:acquireHandGrab(hand, canGrab)
-    if (not canGrab) or (not hand) or (not hand:isInContact()) then
+    if not canGrab then
         self.grabbedNode = nil
         self.grabCluster = {}
         return false, nil, nil, 0
     end
 
-    if hand:isPositionConstrained() then
-        self.grabbedNode = nil
-        self.grabCluster = {}
-        return false, nil, nil, 0
-    end
-
-    local fingerCount = hand:getExtendedCount()
-    if fingerCount < self.grabMinFingers then
+    local okGrab, fingerCount = self:canHandGrab(hand)
+    if not okGrab then
         self.grabbedNode = nil
         self.grabCluster = {}
         return false, nil, nil, 0
@@ -2038,7 +2078,7 @@ function Cloth.updateAll(cloths, dt, ctx)
         local allowGrab = false
         if c == grabbedIdx then
             allowGrab = true
-        elseif (not claimAssigned) and hand and hand:isInContact() and hand:getExtendedCount() >= c.grabMinFingers then
+        elseif (not claimAssigned) and c:canHandGrab(hand) then
             local cx, cy = hand:getContactPoint()
             if c:containsPoint(cx, cy, c.grabRadius) then
                 allowGrab = true
