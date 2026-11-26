@@ -280,18 +280,18 @@ local bodyMesh = BodyMesh.new({
 
 Si no pasas `opts.nodes`, se crean estos 10 nodos relativos a `(entity.baseX, entity.baseY)`:
 
-| `id` | `offsetX`, `offsetY` | `radius` | `snagFriction` | `pinCloth` | `side` | `soft` |
-| --- | --- | --- | --- | --- | --- | --- |
-| `neck` | `0, -108` | `22` | `0.20` | `false` | `"center"` | `false` |
-| `shoulder_r` | `96, -70` | `28` | `0.85` | `true` | `"a"` | `true` |
-| `chest_r` | `78, -12` | `32` | `0.45` | `false` | `"a"` | `true` |
-| `waist_r` | `64, 38` | `28` | `0.35` | `false` | `"a"` | `true` |
-| `hip_r` | `98, 82` | `36` | `0.78` | `true` | `"a"` | `true` |
-| `pelvis` | `0, 104` | `34` | `0.50` | `false` | `"center"` | `false` |
-| `hip_l` | `-98, 82` | `36` | `0.78` | `true` | `"b"` | `true` |
-| `waist_l` | `-64, 38` | `28` | `0.35` | `false` | `"b"` | `true` |
-| `chest_l` | `-78, -12` | `32` | `0.45` | `false` | `"b"` | `true` |
-| `shoulder_l` | `-96, -70` | `28` | `0.85` | `true` | `"b"` | `true` |
+| `id`         | `offsetX`, `offsetY` | `radius`      | `snagFriction` | `pinCloth` | `side`     | `soft`  |
+| ---          | ---                  | ---           |  ---           |       ---  | ---        | ---     |
+| `neck`       | `0, -108`            | `22`          | `0.20`         | `false`    | `"center"` | `false` |
+| `shoulder_r` | `96, -70`            | `28`          | `0.85`         | `true`     | `"a"`      | `true`  |
+| `chest_r`    | `78, -12`            | `32`          | `0.45`         | `false`    | `"a"`      | `true`  |
+| `waist_r`    | `64, 38`             | `28`          | `0.35`         | `false`    | `"a"`      | `true`  |
+| `hip_r`      | `98, 82`             | `36`          | `0.78`         | `true`     | `"a"`      | `true`  |
+| `pelvis`     | `0, 104`             | `34`          | `0.50`         | `false`    | `"center"` | `false` |
+| `hip_l`      | `-98, 82`            | `36`          | `0.78`         | `true`     | `"b"`      | `true`  |
+| `waist_l`    | `-64, 38`            | `28`          | `0.35`         | `false`    | `"b"`      | `true`  |
+| `chest_l`    | `-78, -12`           | `32`          | `0.45`         | `false`    | `"b"`      | `true`  |
+| `shoulder_l` | `-96, -70`           | `28`          | `0.85`         | `true`     | `"b"`      | `true`  |
 
 Puedes agregar nodos extra con `bodyMesh:addNode({ id = "...", offsetX = ..., offsetY = ..., radius = ..., snagFriction = ..., pinCloth = ..., side = "a"|"b"|"center", soft = true, k = 190, damping = 13, mass = 0.9, maxOffset = 22 })`, y aplicar impulsos direccionales por lado con `bodyMesh:impulse(ix, iy, sideFilter)`.
 

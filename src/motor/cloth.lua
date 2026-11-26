@@ -4,6 +4,8 @@ local Cloth = {}
 Cloth.__index = Cloth
 
 local SURFACE_EPS = 0.08
+local shapesBasePath = "assets/cloths"
+local shapeCache = {}
 
 local VERTEX_FORMAT = {
     { "VertexPosition", "float", 2 },
@@ -15,6 +17,223 @@ local function clamp(v, lo, hi)
     if v < lo then return lo end
     if v > hi then return hi end
     return v
+end
+
+local function shallowCopyTable(src)
+    if type(src) ~= "table" then
+        return src
+    end
+    local out = {}
+    for k, v in pairs(src) do
+        out[k] = v
+    end
+    return out
+end
+
+local function resolveShapePath(spec)
+    local path = tostring(spec):gsub("\\", "/"):gsub("^%s+", ""):gsub("%s+$", "")
+    if path == "" then
+        return nil
+    end
+    if not path:match("%.lua$") then
+        path = path .. ".lua"
+    end
+    local base = shapesBasePath:gsub("/+$", "")
+    if (not path:find("/", 1, true)) and base ~= "" then
+        path = base .. "/" .. path
+    end
+    return path
+end
+
+local function parseLayoutGrid(layout)
+    if type(layout) ~= "table" then
+        return nil, "layout must be a table of row strings"
+    end
+
+    local cleanRows = {}
+    local maxCols = 0
+    for _, rawLine in ipairs(layout) do
+        if type(rawLine) == "string" then
+            local compact = rawLine:gsub("%s+", "")
+            if #compact > 0 then
+                cleanRows[#cleanRows + 1] = compact
+                if #compact > maxCols then
+                    maxCols = #compact
+                end
+            end
+        end
+    end
+
+    local rows = #cleanRows
+    if rows < 2 or maxCols < 2 then
+        return nil, "layout must have at least 2 rows and 2 columns"
+    end
+
+    local cellMap = {}
+    local layoutAnchors = {}
+    local activeCount = 0
+
+    for r = 1, rows do
+        cellMap[r] = {}
+        local line = cleanRows[r]
+        for c = 1, maxCols do
+            local ch = (c <= #line) and line:sub(c, c) or "."
+            local cell = {
+                col = c,
+                row = r,
+                symbol = ch,
+                active = true,
+                collidable = nil,
+                snaggable = nil,
+                snagChanceMultiplier = 1.0,
+                isLayoutAnchor = false,
+                pinned = false
+            }
+
+            if ch == "." or ch == "_" then
+                cell.active = false
+            elseif ch == "C" or ch == "c" then
+                cell.collidable = true
+                cell.snaggable = true
+            elseif ch == "N" or ch == "n" then
+                cell.collidable = false
+                cell.snaggable = false
+            elseif ch == "S" or ch == "s" then
+                cell.collidable = true
+                cell.snaggable = true
+                cell.snagChanceMultiplier = 2.0
+            elseif ch == "X" or ch == "x" then
+                cell.collidable = true
+                cell.snaggable = false
+            elseif ch == "A" or ch == "a" then
+                cell.collidable = true
+                cell.snaggable = true
+                cell.isLayoutAnchor = true
+                layoutAnchors[#layoutAnchors + 1] = { col = c, row = r }
+            elseif ch == "P" or ch == "p" then
+                cell.collidable = true
+                cell.snaggable = false
+                cell.pinned = true
+            end
+
+            if cell.active then
+                activeCount = activeCount + 1
+            end
+            cellMap[r][c] = cell
+        end
+    end
+
+    if activeCount < 2 then
+        return nil, "layout must define at least 2 active nodes"
+    end
+
+    return {
+        cols = maxCols,
+        rows = rows,
+        cellMap = cellMap,
+        activeCount = activeCount,
+        layoutAnchors = layoutAnchors
+    }, nil
+end
+
+local function normalizeShapeDefinition(def, sourceLabel)
+    if type(def) ~= "table" then
+        return nil, "cloth shape must return a table"
+    end
+
+    local parsedLayout = nil
+    if def.layout ~= nil then
+        local err
+        parsedLayout, err = parseLayoutGrid(def.layout)
+        if not parsedLayout then
+            return nil, err
+        end
+    else
+        local cols = math.floor(tonumber(def.cols) or 0)
+        local rows = math.floor(tonumber(def.rows) or 0)
+        if cols < 2 or rows < 2 then
+            return nil, "cloth shape must provide either layout or cols/rows >= 2"
+        end
+    end
+
+    local out = shallowCopyTable(def)
+    out._parsedLayout = parsedLayout
+    out._source = sourceLabel or def.name or "inline_shape"
+    return out, nil
+end
+
+function Cloth.setShapesBasePath(path)
+    if type(path) == "string" and path ~= "" then
+        shapesBasePath = path:gsub("\\", "/"):gsub("/+$", "")
+        shapeCache = {}
+    end
+end
+
+function Cloth.getShapesBasePath()
+    return shapesBasePath
+end
+
+function Cloth.clearShapeCache()
+    shapeCache = {}
+end
+
+function Cloth.loadShape(shapeSpec)
+    if type(shapeSpec) == "table" then
+        return normalizeShapeDefinition(shapeSpec, shapeSpec.name or "inline_table")
+    end
+    if type(shapeSpec) ~= "string" then
+        return nil, "invalid shape specification"
+    end
+
+    local path = resolveShapePath(shapeSpec)
+    if not path then
+        return nil, "empty cloth shape path"
+    end
+
+    if shapeCache[path] then
+        return shallowCopyTable(shapeCache[path]), nil
+    end
+
+    local chunk, loadErr = nil, nil
+    if love and love.filesystem and love.filesystem.getInfo and love.filesystem.load then
+        if love.filesystem.getInfo(path, "file") ~= nil then
+            chunk, loadErr = love.filesystem.load(path)
+        end
+    end
+    if not chunk and loadfile then
+        chunk, loadErr = loadfile(path)
+    end
+    if not chunk then
+        return nil, loadErr or ("cloth shape file not found: " .. path)
+    end
+
+    local sandbox = {
+        math = math,
+        ipairs = ipairs,
+        pairs = pairs,
+        tonumber = tonumber,
+        tostring = tostring,
+        string = string,
+        table = table,
+        type = type,
+        unpack = unpack
+    }
+    if setfenv then
+        setfenv(chunk, sandbox)
+    end
+
+    local ok, rawDef = pcall(chunk)
+    if not ok then
+        return nil, "error executing cloth shape '" .. path .. "': " .. tostring(rawDef)
+    end
+
+    local norm, normErr = normalizeShapeDefinition(rawDef, path)
+    if not norm then
+        return nil, "invalid cloth shape '" .. path .. "': " .. tostring(normErr)
+    end
+
+    shapeCache[path] = norm
+    return shallowCopyTable(norm), nil
 end
 
 local function closestPointOnSegment(px, py, x1, y1, x2, y2)
@@ -853,21 +1072,86 @@ local function projectSegmentOutOfCollider(a, b, prevAx, prevAy, prevBx, prevBy,
 end
 
 function Cloth.new(opts)
-    opts = opts or {}
-    local cols = math.max(2, opts.cols or 7)
-    local rows = math.max(2, opts.rows or 6)
-    local width = math.max(24, opts.width or 170)
-    local height = math.max(24, opts.height or 120)
-    local startX = opts.x or 640
-    local startY = opts.y or 300
+    local rawOpts = opts or {}
+    local shapeSpec = rawOpts.shapeDef or rawOpts.shape
+    local shapeDef = nil
+    local shapeErr = nil
+    local shapeFallbackUsed = false
 
-    local breakable = (opts.breakable == true) or (opts.allowTear == true)
+    if shapeSpec ~= nil then
+        shapeDef, shapeErr = Cloth.loadShape(shapeSpec)
+        if not shapeDef then
+            shapeFallbackUsed = true
+            print(string.format("[Cloth] Aviso: fallback rectangular para '%s' (%s)", tostring(shapeSpec), tostring(shapeErr)))
+        end
+    elseif rawOpts.layout ~= nil then
+        shapeDef, shapeErr = normalizeShapeDefinition({ layout = rawOpts.layout }, "inline_layout")
+        if not shapeDef then
+            shapeFallbackUsed = true
+            print(string.format("[Cloth] Aviso: fallback rectangular para layout inline (%s)", tostring(shapeErr)))
+        end
+    end
+
+    local merged = {}
+    if shapeDef then
+        for k, v in pairs(shapeDef) do
+            if k ~= "_parsedLayout" and k ~= "_source" then
+                merged[k] = v
+            end
+        end
+    end
+    for k, v in pairs(rawOpts) do
+        merged[k] = v
+    end
+
+    local parsedLayout = shapeDef and shapeDef._parsedLayout or nil
+    local cols = math.max(2, (parsedLayout and parsedLayout.cols) or merged.cols or 7)
+    local rows = math.max(2, (parsedLayout and parsedLayout.rows) or merged.rows or 6)
+    local width = math.max(24, merged.width or 170)
+    local height = math.max(24, merged.height or 120)
+    local startX = merged.x or 640
+    local startY = merged.y or 300
+
+    local resolvedAnchors = nil
+    if rawOpts.drapeAnchors == false then
+        resolvedAnchors = nil
+    elseif rawOpts.drapeAnchors ~= nil then
+        resolvedAnchors = rawOpts.drapeAnchors
+    elseif shapeDef and shapeDef.drapeAnchors ~= nil then
+        resolvedAnchors = shapeDef.drapeAnchors
+    elseif parsedLayout and #parsedLayout.layoutAnchors > 0 then
+        resolvedAnchors = {}
+        for _, a in ipairs(parsedLayout.layoutAnchors) do
+            resolvedAnchors[#resolvedAnchors + 1] = {
+                col = a.col,
+                row = a.row,
+                bodyNodeId = nil,
+                offsetX = 0,
+                offsetY = 0,
+                effortMultiplier = 1.0,
+                nx = 0,
+                ny = -1
+            }
+        end
+    end
+
+    local breakable = (merged.breakable == true) or (merged.allowTear == true)
 
     local self = setmetatable({
-        id = opts.id or ("cloth_" .. tostring(math.random(1000, 9999))),
-        label = opts.label or opts.id or "Prenda",
-        zIndex = opts.zIndex or 13,
-        visible = (opts.visible ~= false),
+        id = merged.id or ("cloth_" .. tostring(math.random(1000, 9999))),
+        label = rawOpts.label or merged.label or merged.name or merged.id or "Prenda",
+        shapeName = (shapeDef and (shapeDef.name or tostring(shapeSpec))) or nil,
+        shapeSource = shapeDef and shapeDef._source or nil,
+        shapeCellMap = parsedLayout and parsedLayout.cellMap or nil,
+        shapeFallbackUsed = shapeFallbackUsed,
+        shapeLoadError = shapeErr,
+        rowWidths = merged.rowWidths or nil,
+        nodeOffsets = merged.nodeOffsets or nil,
+        customLinks = merged.customLinks or nil,
+        disabledLinks = merged.disabledLinks or nil,
+        linkFilter = merged.linkFilter or nil,
+        zIndex = merged.zIndex or 13,
+        visible = (merged.visible ~= false),
 
         cols = cols,
         rows = rows,
@@ -876,64 +1160,68 @@ function Cloth.new(opts)
         spawnX = startX,
         spawnY = startY,
 
-        damping = clamp(opts.damping or 0.95, 0.80, 0.999),
-        stiffness = clamp(opts.stiffness or 0.88, 0.10, 1.0),
-        elasticity = clamp(opts.elasticity or 0.35, 0.0, 1.0),
-        iterations = math.max(1, opts.iterations or 6),
-        nodeRadius = math.max(2, opts.nodeRadius or 5),
-        segmentRadius = math.max(1, opts.segmentRadius or opts.nodeRadius or 4),
-        enableShear = (opts.enableShear ~= false),
+        damping = clamp(merged.damping or 0.95, 0.80, 0.999),
+        stiffness = clamp(merged.stiffness or 0.88, 0.10, 1.0),
+        elasticity = clamp(merged.elasticity or 0.35, 0.0, 1.0),
+        iterations = math.max(1, merged.iterations or 6),
+        nodeRadius = math.max(2, merged.nodeRadius or 5),
+        segmentRadius = math.max(1, merged.segmentRadius or merged.nodeRadius or 4),
+        enableShear = (merged.enableShear ~= false),
 
-        defaultNodeCollision = (opts.defaultNodeCollision ~= false),
-        nodeCollisionMap = opts.nodeCollisionMap or nil,
-        defaultSegmentCollision = (opts.defaultSegmentCollision == true),
-        segmentCollisionMap = opts.segmentCollisionMap or nil,
+        defaultNodeCollision = (merged.defaultNodeCollision ~= false),
+        nodeCollisionMap = rawOpts.nodeCollisionMap or merged.nodeCollisionMap or nil,
+        defaultNodeSnaggable = (merged.defaultNodeSnaggable ~= false),
+        nodeSnagMap = rawOpts.nodeSnagMap or merged.nodeSnagMap or nil,
+        defaultSegmentCollision = (merged.defaultSegmentCollision == true),
+        segmentCollisionMap = rawOpts.segmentCollisionMap or merged.segmentCollisionMap or nil,
 
         breakable = breakable,
         allowTear = breakable,
-        tearThreshold = math.max(1.25, opts.tearThreshold or 1.85),
-        maxStretchRatio = math.max(1.20, opts.maxStretchFactor or opts.maxStretchRatio or 1.75),
-        maxStretchFactor = math.max(1.20, opts.maxStretchFactor or opts.maxStretchRatio or 1.75),
+        tearThreshold = math.max(1.25, merged.tearThreshold or 1.85),
+        maxStretchRatio = math.max(1.20, merged.maxStretchFactor or merged.maxStretchRatio or 1.75),
+        maxStretchFactor = math.max(1.20, merged.maxStretchFactor or merged.maxStretchRatio or 1.75),
 
-        snagEnabled = (opts.snagEnabled ~= false),
-        snagFrictionThreshold = clamp(opts.snagFrictionThreshold or 0.55, 0.05, 1.0),
-        snagReleaseEffort = math.max(0.25, opts.snagReleaseEffort or 1.25),
-        snagSnapForce = math.max(30, opts.snagSnapForce or 125),
-        snagSlipDistance = math.max(8, opts.snagSlipDistance or 26),
-        snagCooldown = opts.snagCooldown or 0.45,
-        drapeAnchors = opts.drapeAnchors or nil,
-        needsDrapeSync = (opts.drapeAnchors ~= nil),
+        snagEnabled = (merged.snagEnabled ~= false),
+        snagFrictionThreshold = clamp(merged.snagFrictionThreshold or 0.55, 0.05, 1.0),
+        snagReleaseEffort = math.max(0.25, merged.snagReleaseEffort or 1.25),
+        snagSnapForce = math.max(30, merged.snagSnapForce or 125),
+        snagSlipDistance = math.max(8, merged.snagSlipDistance or 26),
+        snagCooldown = merged.snagCooldown or 0.45,
+        drapeAnchors = resolvedAnchors,
+        needsDrapeSync = (resolvedAnchors ~= nil and #resolvedAnchors > 0),
 
-        grabRadius = opts.grabRadius or 40,
-        grabMinFingers = math.max(0, opts.grabMinExtendedFingers or opts.grabMinFingers or 1),
-        grabMinExtendedFingers = math.max(0, opts.grabMinExtendedFingers or opts.grabMinFingers or 1),
-        grabMinContractedFingers = math.max(0, opts.grabMinContractedFingers or opts.grabMinClosedFingers or 1),
-        grabRequireContracted = (opts.grabRequireContracted == true),
-        grabStrength = clamp(opts.grabStrength or 0.78, 0.1, 1.0),
-        reactionForce = opts.reactionForce or 0.42,
+        grabRadius = merged.grabRadius or 40,
+        grabMinFingers = math.max(0, merged.grabMinExtendedFingers or merged.grabMinFingers or 1),
+        grabMinExtendedFingers = math.max(0, merged.grabMinExtendedFingers or merged.grabMinFingers or 1),
+        grabMinContractedFingers = math.max(0, merged.grabMinContractedFingers or merged.grabMinClosedFingers or 1),
+        grabRequireContracted = (merged.grabRequireContracted == true),
+        grabStrength = clamp(merged.grabStrength or 0.78, 0.1, 1.0),
+        reactionForce = merged.reactionForce or 0.42,
 
-        stretchThreshold = opts.stretchThreshold or 1.14,
-        slideSpeedThreshold = opts.slideSpeedThreshold or 45,
+        stretchThreshold = merged.stretchThreshold or 1.14,
+        slideSpeedThreshold = merged.slideSpeedThreshold or 45,
 
-        spriteKey = opts.spriteKey or nil,
-        spriteOpts = opts.spriteOpts or nil,
-        useTexture = (opts.useTexture ~= false),
-        color = opts.color or { 0.24, 0.44, 0.68, 0.92 },
-        borderColor = opts.borderColor or { 0.56, 0.84, 1.0, 0.95 },
-        accentColor = opts.accentColor or { 0.45, 0.92, 0.84, 0.92 },
+        spriteKey = merged.spriteKey or nil,
+        spriteOpts = merged.spriteOpts or nil,
+        useTexture = (merged.useTexture ~= false),
+        color = merged.color or { 0.24, 0.44, 0.68, 0.92 },
+        borderColor = merged.borderColor or { 0.56, 0.84, 1.0, 0.95 },
+        accentColor = merged.accentColor or { 0.45, 0.92, 0.84, 0.92 },
 
         callbacks = {
-            onStretch = opts.onStretch,
-            onSlide = opts.onSlide,
-            onSnag = opts.onSnag,
-            onUnsnag = opts.onUnsnag,
-            onTear = opts.onTear,
-            onClearBody = opts.onClearBody
+            onStretch = merged.onStretch,
+            onSlide = merged.onSlide,
+            onSnag = merged.onSnag,
+            onUnsnag = merged.onUnsnag,
+            onTear = merged.onTear,
+            onClearBody = merged.onClearBody
         },
 
+        gridNodes = {},
         nodes = {},
         links = {},
         quadLinks = {},
+        triLinks = {},
         snagCooldowns = {},
         grabbedNode = nil,
         grabCluster = {},
@@ -972,13 +1260,35 @@ function Cloth:getNode(col, row)
     if col < 1 or col > self.cols or row < 1 or row > self.rows then
         return nil
     end
-    return self.nodes[self:nodeIndex(col, row)]
+    return self.gridNodes[self:nodeIndex(col, row)]
 end
 
-function Cloth:resolveNodeCollision(col, row, idx)
+function Cloth:isCellActive(col, row)
+    return self:getNode(col, row) ~= nil
+end
+
+function Cloth:getShapeInfo()
+    return {
+        shapeName = self.shapeName,
+        shapeSource = self.shapeSource,
+        fallbackUsed = self.shapeFallbackUsed,
+        loadError = self.shapeLoadError,
+        cols = self.cols,
+        rows = self.rows,
+        activeNodes = #self.nodes,
+        totalCells = self.cols * self.rows,
+        quadCount = #self.quadLinks,
+        triCount = #self.triLinks
+    }
+end
+
+function Cloth:resolveNodeCollision(col, row, idx, cell)
     local map = self.nodeCollisionMap
     if type(map) == "function" then
-        return map(col, row, idx, self.cols, self.rows) == true
+        local res = map(col, row, idx, self.cols, self.rows, cell)
+        if res ~= nil then
+            return res == true
+        end
     elseif type(map) == "table" then
         if map[idx] ~= nil then
             return map[idx] == true
@@ -997,13 +1307,50 @@ function Cloth:resolveNodeCollision(col, row, idx)
             return map.cols[col] == true
         end
     end
+    if cell and cell.collidable ~= nil then
+        return cell.collidable == true
+    end
     return self.defaultNodeCollision == true
 end
 
-function Cloth:resolveSegmentCollision(a, b, kind, orientation, linkIdx)
+function Cloth:resolveNodeSnaggable(col, row, idx, cell)
+    local map = self.nodeSnagMap
+    if type(map) == "function" then
+        local res = map(col, row, idx, self.cols, self.rows, cell)
+        if res ~= nil then
+            return res == true
+        end
+    elseif type(map) == "table" then
+        if map[idx] ~= nil then
+            return map[idx] == true
+        end
+        local key = tostring(col) .. "," .. tostring(row)
+        if map[key] ~= nil then
+            return map[key] == true
+        end
+        if type(map[row]) == "table" and map[row][col] ~= nil then
+            return map[row][col] == true
+        end
+        if type(map.rows) == "table" and map.rows[row] ~= nil then
+            return map.rows[row] == true
+        end
+        if type(map.cols) == "table" and map.cols[col] ~= nil then
+            return map.cols[col] == true
+        end
+    end
+    if cell and cell.snaggable ~= nil then
+        return cell.snaggable == true
+    end
+    return self.defaultNodeSnaggable == true
+end
+
+function Cloth:resolveSegmentCollision(a, b, kind, orientation, linkIdx, isBorder)
     local map = self.segmentCollisionMap
     if type(map) == "function" then
-        return map(a, b, kind, orientation, linkIdx, self.cols, self.rows) == true
+        local res = map(a, b, kind, orientation, linkIdx, self.cols, self.rows, isBorder)
+        if res ~= nil then
+            return res == true
+        end
     elseif type(map) == "table" then
         if map[linkIdx] ~= nil then
             return map[linkIdx] == true
@@ -1012,6 +1359,12 @@ function Cloth:resolveSegmentCollision(a, b, kind, orientation, linkIdx)
         local key2 = string.format("%d,%d-%d,%d", b.col, b.row, a.col, a.row)
         if map[key1] ~= nil then return map[key1] == true end
         if map[key2] ~= nil then return map[key2] == true end
+        if map.borderOnly ~= nil then
+            return (isBorder == true) and (map.borderOnly == true)
+        end
+        if map.border ~= nil and isBorder == true then
+            return map.border == true
+        end
         if type(map.kind) == "table" and map.kind[kind] ~= nil then
             return map.kind[kind] == true
         end
@@ -1030,7 +1383,7 @@ end
 
 function Cloth:setNodeCollision(col, row, enabled)
     if enabled == nil then
-        local node = self.nodes[col]
+        local node = self.gridNodes[col] or self.nodes[col]
         if node then
             node.collidable = (row == true)
         end
@@ -1044,8 +1397,48 @@ function Cloth:setNodeCollision(col, row, enabled)
 end
 
 function Cloth:isNodeCollidable(col, row)
-    local node = (row == nil) and self.nodes[col] or self:getNode(col, row)
+    local node = (row == nil) and (self.gridNodes[col] or self.nodes[col]) or self:getNode(col, row)
     return node ~= nil and node.collidable == true
+end
+
+function Cloth:setNodeSnaggable(col, row, enabled)
+    if enabled == nil then
+        local node = self.gridNodes[col] or self.nodes[col]
+        if node then
+            node.snaggable = (row == true)
+        end
+        return self
+    end
+    local node = self:getNode(col, row)
+    if node then
+        node.snaggable = (enabled == true)
+    end
+    return self
+end
+
+function Cloth:isNodeSnaggable(col, row)
+    local node = (row == nil) and (self.gridNodes[col] or self.nodes[col]) or self:getNode(col, row)
+    return node ~= nil and node.snaggable ~= false
+end
+
+function Cloth:setNodePinned(col, row, pinned)
+    if pinned == nil then
+        local node = self.gridNodes[col] or self.nodes[col]
+        if node then
+            node.pinned = (row == true)
+        end
+        return self
+    end
+    local node = self:getNode(col, row)
+    if node then
+        node.pinned = (pinned == true)
+    end
+    return self
+end
+
+function Cloth:isNodePinned(col, row)
+    local node = (row == nil) and (self.gridNodes[col] or self.nodes[col]) or self:getNode(col, row)
+    return node ~= nil and node.pinned == true
 end
 
 function Cloth:setSegmentCollision(linkIdx, enabled)
@@ -1081,10 +1474,29 @@ function Cloth:getSegmentCollisionCount()
     return active, total
 end
 
+function Cloth:isLinkDisabled(a, b, kind, orientation)
+    if type(self.linkFilter) == "function" then
+        if self.linkFilter(a, b, kind, orientation, self.cols, self.rows) == false then
+            return true
+        end
+    end
+    local dl = self.disabledLinks
+    if type(dl) == "table" then
+        local k1 = string.format("%d,%d-%d,%d", a.col, a.row, b.col, b.row)
+        local k2 = string.format("%d,%d-%d,%d", b.col, b.row, a.col, a.row)
+        if dl[k1] or dl[k2] then
+            return true
+        end
+    end
+    return false
+end
+
 function Cloth:buildGrid()
+    self.gridNodes = {}
     self.nodes = {}
     self.links = {}
     self.quadLinks = {}
+    self.triLinks = {}
     self.snagCooldowns = {}
     self.grabbedNode = nil
     self.grabCluster = {}
@@ -1098,63 +1510,135 @@ function Cloth:buildGrid()
     self.globalSnagCooldown = 0
     self.needsDrapeSync = (self.drapeAnchors ~= nil and #self.drapeAnchors > 0)
 
-    local left = self.spawnX - self.width * 0.5
-    local top = self.spawnY - self.height * 0.5
-    local dx = self.width / (self.cols - 1)
-    local dy = self.height / (self.rows - 1)
+    local uDenom = math.max(1, self.cols - 1)
+    local vDenom = math.max(1, self.rows - 1)
 
     for r = 1, self.rows do
+        local rowFactor = (type(self.rowWidths) == "table" and tonumber(self.rowWidths[r])) or 1.0
+        local rowW = self.width * rowFactor
+        local v = (r - 1) / vDenom
         for c = 1, self.cols do
-            local x = left + (c - 1) * dx
-            local y = top + (r - 1) * dy
-            local idx = #self.nodes + 1
-            self.nodes[idx] = {
-                id = idx,
-                col = c,
-                row = r,
-                x = x,
-                y = y,
-                oldX = x,
-                oldY = y,
-                safeX = x,
-                safeY = y,
-                iterX = x,
-                iterY = y,
-                blocked = false,
-                blockNx = 0,
-                blockNy = 0,
-                u = (c - 1) / (self.cols - 1),
-                v = (r - 1) / (self.rows - 1),
-                invMass = 1.0,
-                pinned = false,
-                collidable = self:resolveNodeCollision(c, r, idx),
-                snag = nil,
-                neighbors = {}
-            }
+            local idx = self:nodeIndex(c, r)
+            local cell = (self.shapeCellMap and self.shapeCellMap[r]) and self.shapeCellMap[r][c] or nil
+            if (not self.shapeCellMap) or (cell and cell.active) then
+                local u = (c - 1) / uDenom
+                local x = self.spawnX + (u - 0.5) * rowW
+                local y = self.spawnY + (v - 0.5) * self.height
+
+                if type(self.nodeOffsets) == "function" then
+                    local ox, oy = self.nodeOffsets(c, r, u, v, x, y, self.width, self.height)
+                    x = x + (ox or 0)
+                    y = y + (oy or 0)
+                elseif type(self.nodeOffsets) == "table" then
+                    local key = tostring(c) .. "," .. tostring(r)
+                    local off = self.nodeOffsets[idx]
+                        or self.nodeOffsets[key]
+                        or (type(self.nodeOffsets[r]) == "table" and self.nodeOffsets[r][c] or nil)
+                    if type(off) == "table" then
+                        x = x + (off.dx or off.x or off[1] or 0)
+                        y = y + (off.dy or off.y or off[2] or 0)
+                    end
+                end
+
+                local node = {
+                    id = #self.nodes + 1,
+                    gridIndex = idx,
+                    col = c,
+                    row = r,
+                    symbol = cell and cell.symbol or "#",
+                    x = x,
+                    y = y,
+                    oldX = x,
+                    oldY = y,
+                    safeX = x,
+                    safeY = y,
+                    iterX = x,
+                    iterY = y,
+                    baseLocalX = x - self.spawnX,
+                    baseLocalY = y - self.spawnY,
+                    blocked = false,
+                    blockNx = 0,
+                    blockNy = 0,
+                    u = u,
+                    v = v,
+                    invMass = 1.0,
+                    pinned = (cell and cell.pinned == true) or false,
+                    collidable = self:resolveNodeCollision(c, r, idx, cell),
+                    snaggable = self:resolveNodeSnaggable(c, r, idx, cell),
+                    snagChanceMultiplier = (cell and cell.snagChanceMultiplier) or 1.0,
+                    isBorder = false,
+                    snag = nil,
+                    neighbors = {}
+                }
+                self.gridNodes[idx] = node
+                self.nodes[#self.nodes + 1] = node
+            else
+                self.gridNodes[idx] = nil
+            end
         end
     end
 
-    local function addLink(a, b, kind, orientation)
+    local pairLinks = {}
+    local function pairKey(a, b)
+        if a.id <= b.id then
+            return tostring(a.id) .. ":" .. tostring(b.id)
+        else
+            return tostring(b.id) .. ":" .. tostring(a.id)
+        end
+    end
+
+    local function addLink(a, b, kind, orientation, forceCollidable, restLengthScale)
+        if not a or not b or a == b then
+            return nil
+        end
+        local pk = pairKey(a, b)
+        if pairLinks[pk] then
+            return pairLinks[pk]
+        end
         local d = math.sqrt((b.x - a.x) ^ 2 + (b.y - a.y) ^ 2)
         local linkIdx = #self.links + 1
         local link = {
             id = linkIdx,
             a = a,
             b = b,
-            restLength = math.max(1, d),
+            restLength = math.max(1, d * (restLengthScale or 1.0)),
             kind = kind,
             orientation = orientation,
-            collidable = self:resolveSegmentCollision(a, b, kind, orientation, linkIdx),
+            collidable = (forceCollidable ~= nil) and (forceCollidable == true)
+                or self:resolveSegmentCollision(a, b, kind, orientation, linkIdx, false),
+            _explicitCollidable = (forceCollidable ~= nil),
+            _faceCount = 0,
+            isBorder = false,
             lastContact = false,
             broken = false,
             strain = 1.0
         }
         self.links[linkIdx] = link
-        if kind == "struct" then
+        pairLinks[pk] = link
+        if kind == "struct" or kind == "border" then
             a.neighbors[#a.neighbors + 1] = b
             b.neighbors[#b.neighbors + 1] = a
         end
         return link
+    end
+
+    local function ensureBorderDiagLink(a, b)
+        if not a or not b then
+            return nil
+        end
+        local existing = pairLinks[pairKey(a, b)]
+        if existing then
+            if existing.kind == "shear" then
+                existing.kind = "border"
+                a.neighbors[#a.neighbors + 1] = b
+                b.neighbors[#b.neighbors + 1] = a
+            end
+            return existing
+        end
+        if self:isLinkDisabled(a, b, "border", "d") then
+            return nil
+        end
+        return addLink(a, b, "border", "d")
     end
 
     local hLinks = {}
@@ -1163,18 +1647,32 @@ function Cloth:buildGrid()
     for r = 1, self.rows do
         for c = 1, self.cols do
             local n = self:getNode(c, r)
-            if c < self.cols then
-                hLinks[self:nodeIndex(c, r)] = addLink(n, self:getNode(c + 1, r), "struct", "h")
-            end
-            if r < self.rows then
-                vLinks[self:nodeIndex(c, r)] = addLink(n, self:getNode(c, r + 1), "struct", "v")
-            end
-            if self.enableShear then
-                if c < self.cols and r < self.rows then
-                    addLink(n, self:getNode(c + 1, r + 1), "shear", "d")
+            if n then
+                if c < self.cols then
+                    local rightN = self:getNode(c + 1, r)
+                    if rightN and (not self:isLinkDisabled(n, rightN, "struct", "h")) then
+                        hLinks[self:nodeIndex(c, r)] = addLink(n, rightN, "struct", "h")
+                    end
                 end
-                if c > 1 and r < self.rows then
-                    addLink(n, self:getNode(c - 1, r + 1), "shear", "d")
+                if r < self.rows then
+                    local downN = self:getNode(c, r + 1)
+                    if downN and (not self:isLinkDisabled(n, downN, "struct", "v")) then
+                        vLinks[self:nodeIndex(c, r)] = addLink(n, downN, "struct", "v")
+                    end
+                end
+                if self.enableShear then
+                    if c < self.cols and r < self.rows then
+                        local brN = self:getNode(c + 1, r + 1)
+                        if brN and (not self:isLinkDisabled(n, brN, "shear", "d")) then
+                            addLink(n, brN, "shear", "d")
+                        end
+                    end
+                    if c > 1 and r < self.rows then
+                        local blN = self:getNode(c - 1, r + 1)
+                        if blN and (not self:isLinkDisabled(n, blN, "shear", "d")) then
+                            addLink(n, blN, "shear", "d")
+                        end
+                    end
                 end
             end
         end
@@ -1182,16 +1680,85 @@ function Cloth:buildGrid()
 
     for r = 1, self.rows - 1 do
         for c = 1, self.cols - 1 do
-            self.quadLinks[#self.quadLinks + 1] = {
-                tl = self:getNode(c, r),
-                tr = self:getNode(c + 1, r),
-                bl = self:getNode(c, r + 1),
-                br = self:getNode(c + 1, r + 1),
-                topLink = hLinks[self:nodeIndex(c, r)],
-                botLink = hLinks[self:nodeIndex(c, r + 1)],
-                leftLink = vLinks[self:nodeIndex(c, r)],
-                rightLink = vLinks[self:nodeIndex(c + 1, r)]
-            }
+            local tl = self:getNode(c, r)
+            local tr = self:getNode(c + 1, r)
+            local bl = self:getNode(c, r + 1)
+            local br = self:getNode(c + 1, r + 1)
+
+            local topL = hLinks[self:nodeIndex(c, r)]
+            local botL = hLinks[self:nodeIndex(c, r + 1)]
+            local leftL = vLinks[self:nodeIndex(c, r)]
+            local rightL = vLinks[self:nodeIndex(c + 1, r)]
+
+            if tl and tr and bl and br and topL and botL and leftL and rightL then
+                self.quadLinks[#self.quadLinks + 1] = {
+                    tl = tl,
+                    tr = tr,
+                    bl = bl,
+                    br = br,
+                    topLink = topL,
+                    botLink = botL,
+                    leftLink = leftL,
+                    rightLink = rightL
+                }
+                topL._faceCount = topL._faceCount + 1
+                botL._faceCount = botL._faceCount + 1
+                leftL._faceCount = leftL._faceCount + 1
+                rightL._faceCount = rightL._faceCount + 1
+            else
+                local a, b, pC, e1, e2, e3
+                if (not tl) and tr and bl and br then
+                    a, b, pC = tr, br, bl
+                    e1, e2, e3 = rightL, botL, ensureBorderDiagLink(bl, tr)
+                elseif tl and (not tr) and bl and br then
+                    a, b, pC = tl, br, bl
+                    e1, e2, e3 = ensureBorderDiagLink(tl, br), botL, leftL
+                elseif tl and tr and (not bl) and br then
+                    a, b, pC = tl, tr, br
+                    e1, e2, e3 = topL, rightL, ensureBorderDiagLink(br, tl)
+                elseif tl and tr and bl and (not br) then
+                    a, b, pC = tl, tr, bl
+                    e1, e2, e3 = topL, ensureBorderDiagLink(tr, bl), leftL
+                end
+
+                if a and b and pC and e1 and e2 and e3 then
+                    self.triLinks[#self.triLinks + 1] = {
+                        a = a,
+                        b = b,
+                        c = pC,
+                        e1 = e1,
+                        e2 = e2,
+                        e3 = e3
+                    }
+                    e1._faceCount = e1._faceCount + 1
+                    e2._faceCount = e2._faceCount + 1
+                    e3._faceCount = e3._faceCount + 1
+                end
+            end
+        end
+    end
+
+    if type(self.customLinks) == "table" then
+        for _, cl in ipairs(self.customLinks) do
+            if type(cl) == "table" then
+                local a = self:getNode(cl.col1 or (cl.a and cl.a[1]), cl.row1 or (cl.a and cl.a[2]))
+                local b = self:getNode(cl.col2 or (cl.b and cl.b[1]), cl.row2 or (cl.b and cl.b[2]))
+                if a and b then
+                    addLink(a, b, cl.kind or "struct", cl.orientation or "custom", cl.collidable, cl.restLengthScale)
+                end
+            end
+        end
+    end
+
+    for _, link in ipairs(self.links) do
+        local isBorder = (link.kind == "struct" or link.kind == "border") and (link._faceCount <= 1)
+        link.isBorder = isBorder
+        if not link._explicitCollidable then
+            link.collidable = self:resolveSegmentCollision(link.a, link.b, link.kind, link.orientation, link.id, isBorder)
+        end
+        if isBorder then
+            link.a.isBorder = true
+            link.b.isBorder = true
         end
     end
 end
@@ -1207,7 +1774,7 @@ function Cloth:applyDrapeAnchors(bodyMesh)
         local node = self:getNode(anc.col, anc.row)
         if node then
             local ax, ay = node.x, node.y
-            local cid = anc.bodyNodeId or ("anchor_" .. tostring(anc.col) .. "_" .. tostring(anc.row))
+            local cid = anc.bodyNodeId or ("world_anchor_" .. tostring(anc.col) .. "_" .. tostring(anc.row))
             if bodyMesh and anc.bodyNodeId and bodyMesh.getNodeWorldPosition then
                 ax, ay = bodyMesh:getNodeWorldPosition(anc.bodyNodeId)
             end
@@ -1217,6 +1784,7 @@ function Cloth:applyDrapeAnchors(bodyMesh)
                 anc = anc,
                 node = node,
                 cid = cid,
+                ctype = (anc.bodyNodeId and "body") or "world",
                 ax = ax,
                 ay = ay
             }
@@ -1232,24 +1800,21 @@ function Cloth:applyDrapeAnchors(bodyMesh)
         local spanX = rightA.ax - leftA.ax
         local spanY = rightA.ay - leftA.ay
         local actualSpan = math.sqrt(spanX * spanX + spanY * spanY)
-        local rowStep = self.height / (self.rows - 1)
-        if actualSpan > 12 then
-            local colSpan = math.max(1, rightA.anc.col - leftA.anc.col)
-            for r = 1, self.rows do
-                for c = 1, self.cols do
-                    local n = self:getNode(c, r)
-                    local t = (c - leftA.anc.col) / colSpan
-                    local gx = leftA.ax + spanX * t
-                    local gy = leftA.ay + spanY * t + (r - 1) * rowStep
-                    n.x = gx
-                    n.y = gy
-                    n.oldX = gx
-                    n.oldY = gy
-                    n.safeX = gx
-                    n.safeY = gy
-                    n.iterX = gx
-                    n.iterY = gy
-                end
+        local origSpanX = rightA.node.baseLocalX - leftA.node.baseLocalX
+        if actualSpan > 12 and math.abs(origSpanX) > 12 then
+            for _, n in ipairs(self.nodes) do
+                local t = (n.baseLocalX - leftA.node.baseLocalX) / origSpanX
+                local dyLocal = n.baseLocalY - leftA.node.baseLocalY
+                local gx = leftA.ax + spanX * t
+                local gy = leftA.ay + spanY * t + dyLocal
+                n.x = gx
+                n.y = gy
+                n.oldX = gx
+                n.oldY = gy
+                n.safeX = gx
+                n.safeY = gy
+                n.iterX = gx
+                n.iterY = gy
             end
             for _, link in ipairs(self.links) do
                 local dx = link.b.x - link.a.x
@@ -1273,7 +1838,7 @@ function Cloth:applyDrapeAnchors(bodyMesh)
         node.iterX = item.ax
         node.iterY = item.ay
         local effort = self.snagReleaseEffort * (anc.effortMultiplier or 1.0)
-        if self:addSnag(node, item.cid, "body", item.ax, item.ay, effort, anc.nx or 0, anc.ny or -1, true) then
+        if self:addSnag(node, item.cid, item.ctype, item.ax, item.ay, effort, anc.nx or 0, anc.ny or -1, true) then
             node.snag.offsetX = anc.offsetX or 0
             node.snag.offsetY = anc.offsetY or 0
         end
@@ -1298,10 +1863,10 @@ function Cloth:fireCallback(name, payload)
 end
 
 function Cloth:addSnag(node, colliderId, colliderType, ax, ay, releaseEffort, nx, ny, silent)
-    if not node or node.snag then
+    if not node or node.snag or node.pinned then
         return false
     end
-    if (not silent) and (not node.collidable) then
+    if (not silent) and ((not node.collidable) or (node.snaggable == false)) then
         return false
     end
     local cd = self.snagCooldowns[colliderId]
@@ -1705,7 +2270,7 @@ function Cloth:applyHandGrabStep(cx, cy, mainGrip, clusterGrip, colliders, nodeH
         return
     end
 
-    if not n.snag then
+    if (not n.snag) and (not n.pinned) then
         local sx, sy = n.x, n.y
         local tx = n.x + (cx - n.x) * mainGrip
         local ty = n.y + (cy - n.y) * mainGrip
@@ -1723,7 +2288,7 @@ function Cloth:applyHandGrabStep(cx, cy, mainGrip, clusterGrip, colliders, nodeH
     end
 
     for _, nb in ipairs(self.grabCluster) do
-        if not nb.snag then
+        if (not nb.snag) and (not nb.pinned) then
             local sx, sy = nb.x, nb.y
             local tx = nb.x + (cx - nb.x) * clusterGrip
             local ty = nb.y + (cy - nb.y) * clusterGrip
@@ -2023,9 +2588,10 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits, col
 
         applyBilateralImpulse(col, nx, ny, pen, react, 8, 0.08, rec.edge)
 
-        if self.snagEnabled and (not self.grabbedNode) and (not node.snag) then
+        if self.snagEnabled and (node.snaggable ~= false) and (not node.pinned) and (not self.grabbedNode) and (not node.snag) then
+            local snagMult = node.snagChanceMultiplier or 1.0
             if col.sourceType == "body" then
-                if (col.pinCloth or (col.snagFriction or 0) >= self.snagFrictionThreshold) and tangSpeed >= 38 and math.random() < 0.08 then
+                if (col.pinCloth or (col.snagFriction or 0) >= self.snagFrictionThreshold) and tangSpeed >= 38 and math.random() < (0.08 * snagMult) then
                     local minDist = col.r + self.nodeRadius
                     if self:addSnag(node, col.id, "body", col.x + nx * minDist, col.y + ny * minDist,
                             self.snagReleaseEffort, nx, ny) then
@@ -2035,7 +2601,7 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits, col
                 end
             elseif col.sourceType == "body_poly" and rec.edge then
                 local edge = rec.edge
-                if (edge.pinCloth or (edge.snagFriction or 0) >= self.snagFrictionThreshold) and tangSpeed >= 38 and math.random() < 0.08 then
+                if (edge.pinCloth or (edge.snagFriction or 0) >= self.snagFrictionThreshold) and tangSpeed >= 38 and math.random() < (0.08 * snagMult) then
                     local bTarget = ((node.x - edge.a.x) ^ 2 + (node.y - edge.a.y) ^ 2 <= (node.x - edge.b.x) ^ 2 + (node.y - edge.b.y) ^ 2)
                         and edge.a or edge.b
                     if self:addSnag(node, bTarget.id, "body", node.x, node.y, self.snagReleaseEffort, nx, ny) then
@@ -2045,7 +2611,7 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits, col
                 end
             elseif col.sourceType == "part" then
                 local spd = math.sqrt(vx * vx + vy * vy)
-                if spd >= 45 and math.random() < 0.06 then
+                if spd >= 45 and math.random() < (0.06 * snagMult) then
                     local px, py = col.ref:getWorldPosition()
                     if self:addSnag(node, col.id, "part", node.x, node.y, self.snagReleaseEffort * 0.9, nx, ny) then
                         node.snag.offsetX = node.x - px
@@ -2053,7 +2619,7 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits, col
                     end
                 end
             elseif col.sourceType == "limb" then
-                if tangSpeed >= 42 and math.random() < 0.07 then
+                if tangSpeed >= 42 and math.random() < (0.07 * snagMult) then
                     if self:addSnag(node, col.id, "limb", node.x, node.y, self.snagReleaseEffort * 0.85, nx, ny) then
                         node.snag.offsetX = node.x - col.x1
                         node.snag.offsetY = node.y - col.y1
@@ -2385,6 +2951,18 @@ function Cloth:ensureMesh(drawable)
         end
     end
 
+    for _, tri in ipairs(self.triLinks) do
+        local intact = (not tri.e1.broken)
+            and (not tri.e2.broken)
+            and (not tri.e3.broken)
+        if intact then
+            local p1, p2, p3 = tri.a, tri.b, tri.c
+            verts[#verts + 1] = { p1.x, p1.y, p1.u, p1.v, 1, 1, 1, a }
+            verts[#verts + 1] = { p2.x, p2.y, p2.u, p2.v, 1, 1, 1, a }
+            verts[#verts + 1] = { p3.x, p3.y, p3.u, p3.v, 1, 1, 1, a }
+        end
+    end
+
     if #verts < 3 then
         return nil, 0
     end
@@ -2423,11 +3001,17 @@ function Cloth:draw(debugMode)
                 love.graphics.polygon("fill", q.tl.x, q.tl.y, q.tr.x, q.tr.y, q.br.x, q.br.y, q.bl.x, q.bl.y)
             end
         end
+        for _, tri in ipairs(self.triLinks) do
+            if (not tri.e1.broken) and (not tri.e2.broken) and (not tri.e3.broken) then
+                love.graphics.setColor(col[1], col[2], col[3], col[4] or 0.90)
+                love.graphics.polygon("fill", tri.a.x, tri.a.y, tri.b.x, tri.b.y, tri.c.x, tri.c.y)
+            end
+        end
     end
 
     love.graphics.setLineWidth(1.3)
     for _, link in ipairs(self.links) do
-        if (not link.broken) and link.kind == "struct" then
+        if (not link.broken) and (link.kind == "struct" or link.kind == "border") then
             local tension = clamp((link.strain - 1.0) / 0.65, 0, 1)
             local bc = self.borderColor
             if debugMode and link.collidable then
@@ -2437,11 +3021,12 @@ function Cloth:draw(debugMode)
                     love.graphics.setColor(0.36, 0.95, 0.80, 0.85)
                 end
             else
+                local baseAlpha = link.isBorder and (0.52 + tension * 0.42) or (0.28 + tension * 0.50)
                 love.graphics.setColor(
                     bc[1] + (1 - bc[1]) * tension,
                     bc[2] * (1 - tension * 0.45),
                     bc[3] * (1 - tension * 0.55),
-                    (debugMode and not link.collidable) and 0.22 or (0.35 + tension * 0.50)
+                    (debugMode and not link.collidable) and 0.22 or baseAlpha
                 )
             end
             love.graphics.line(link.a.x, link.a.y, link.b.x, link.b.y)
@@ -2455,6 +3040,12 @@ function Cloth:draw(debugMode)
             love.graphics.setColor(0.08, 0.10, 0.14, 0.95)
             love.graphics.setLineWidth(1.4)
             love.graphics.circle("line", node.x, node.y, 4.5)
+        elseif node.pinned then
+            love.graphics.setColor(0.38, 0.94, 1.0, 0.95)
+            love.graphics.rectangle("fill", node.x - 4, node.y - 4, 8, 8)
+            love.graphics.setColor(0.08, 0.10, 0.14, 0.95)
+            love.graphics.setLineWidth(1.3)
+            love.graphics.rectangle("line", node.x - 4, node.y - 4, 8, 8)
         end
     end
 
@@ -2468,8 +3059,15 @@ function Cloth:draw(debugMode)
             elseif node == self.grabbedNode then
                 love.graphics.setColor(0.36, 0.96, 0.80, 0.95)
                 love.graphics.circle("fill", node.x, node.y, 5.5)
+            elseif node.pinned then
+                love.graphics.setColor(0.38, 0.94, 1.0, 0.95)
+                love.graphics.circle("line", node.x, node.y, 6.5)
             elseif node.collidable then
-                love.graphics.setColor(0.46, 0.92, 1.0, 0.88)
+                if node.snaggable ~= false then
+                    love.graphics.setColor(0.46, 0.92, 1.0, 0.88)
+                else
+                    love.graphics.setColor(0.95, 0.92, 0.45, 0.88)
+                end
                 love.graphics.circle("fill", node.x, node.y, 3.2)
             else
                 love.graphics.setColor(0.65, 0.72, 0.84, 0.30)
@@ -2478,12 +3076,13 @@ function Cloth:draw(debugMode)
         end
 
         local cx, cy = self:getCentroid()
-        local tag = string.format("%s [brk=%s snag=%d rot=%d]", self.id,
+        local shapeTag = self.shapeName and (" " .. tostring(self.shapeName)) or ""
+        local tag = string.format("%s%s [brk=%s snag=%d rot=%d]", self.id, shapeTag,
             self.breakable and "SI" or "NO", self.snagCount, self.brokenCount)
         love.graphics.setColor(0.05, 0.08, 0.12, 0.82)
-        love.graphics.rectangle("fill", cx - 86, cy - 10, 172, 16, 4, 4)
+        love.graphics.rectangle("fill", cx - 98, cy - 10, 196, 16, 4, 4)
         love.graphics.setColor(0.92, 0.96, 1.0, 0.95)
-        love.graphics.printf(tag, cx - 86, cy - 9, 172, "center")
+        love.graphics.printf(tag, cx - 98, cy - 9, 196, "center")
     end
 end
 
