@@ -63,8 +63,13 @@ function PartObject.new(opts)
         visible = (opts.visible ~= false),
         zIndex = opts.zIndex or 10,
         shape = opts.shape or "rounded",
-        spriteKey = opts.spriteKey or nil,
-        spriteOpts = opts.spriteOpts or nil,
+        spriteKey = opts.backSpriteKey or opts.spriteKey or nil,
+        spriteOpts = opts.backSpriteOpts or opts.spriteOpts or nil,
+        frontSpriteKey = opts.frontSpriteKey or opts.overlaySpriteKey or nil,
+        frontSpriteOpts = opts.frontSpriteOpts or opts.overlaySpriteOpts or nil,
+        frontOffsetX = opts.frontOffsetX or 0,
+        frontOffsetY = opts.frontOffsetY or 0,
+        overlayActive = false,
         color = opts.color or { 0.22, 0.30, 0.42, 0.94 },
         borderColor = opts.borderColor or { 0.48, 0.76, 0.98, 0.95 },
         accentColor = opts.accentColor or { 0.62, 0.88, 1.0, 0.90 },
@@ -139,6 +144,29 @@ end
 function PartObject:setZIndex(z)
     self.zIndex = z or 0
     return self
+end
+
+function PartObject:setFrontSprite(key, opts, ox, oy)
+    self.frontSpriteKey = key
+    if opts ~= nil then
+        self.frontSpriteOpts = opts
+    end
+    if ox ~= nil then
+        self.frontOffsetX = ox
+    end
+    if oy ~= nil then
+        self.frontOffsetY = oy
+    end
+    return self
+end
+
+function PartObject:setOverlayActive(active)
+    self.overlayActive = (active == true)
+    return self
+end
+
+function PartObject:isOverlayActive()
+    return self.overlayActive == true
 end
 
 function PartObject:setFollowFactor(factor)
@@ -259,6 +287,8 @@ function PartObject:detach()
 end
 
 function PartObject:addSubRegion(def)
+    local rx = def.rx or (def.width and def.width * 0.5) or def.radius or 30
+    local ry = def.ry or (def.height and def.height * 0.5) or def.radius or 30
     local sr = {
         id = def.id or ("sub_" .. tostring(#self.subRegions + 1)),
         label = def.label or def.id or "Subzona",
@@ -268,18 +298,89 @@ function PartObject:addSubRegion(def)
         offsetY = def.offsetY or 0,
         width = def.width or 60,
         height = def.height or 60,
-        rx = def.rx or (def.width and def.width * 0.5) or def.radius or 30,
-        ry = def.ry or (def.height and def.height * 0.5) or def.radius or 30,
+        rx = rx,
+        ry = ry,
         innerRx = def.innerRx or def.innerRadius or 0,
         innerRy = def.innerRy or def.innerRadius or 0,
         outerRx = def.outerRx or def.outerRadius or def.rx or def.radius or 45,
         outerRy = def.outerRy or def.outerRadius or def.ry or def.radius or 45,
         depthAxis = def.depthAxis or nil,
+        entryAxis = def.entryAxis or def.depthAxis or { x = 0, y = -1 },
+        maxDepth = clamp(def.maxDepth or 0.70, 0.12, 1.0),
+        wallHalfWidth = def.wallHalfWidth or (rx * 0.76),
+        exitMargin = def.exitMargin or 10,
+        minLockFingers = def.minLockFingers or 1,
+        blockLateralExit = (def.blockLateralExit ~= false),
+        constrainEntry = (def.constrainEntry ~= false),
         color = def.color or nil,
         borderColor = def.borderColor or nil
     }
     self.subRegions[#self.subRegions + 1] = sr
     return self
+end
+
+function PartObject:findCavitySubRegion(subRegionId)
+    if subRegionId then
+        local sr = self:getSubRegion(subRegionId)
+        if sr then
+            return sr
+        end
+    end
+    for _, sr in ipairs(self.subRegions) do
+        if sr.role == "cavity" then
+            return sr
+        end
+    end
+    return nil
+end
+
+function PartObject:setCavityLimits(subRegionId, opts)
+    if type(subRegionId) == "table" and opts == nil then
+        opts = subRegionId
+        subRegionId = nil
+    end
+    local sr = self:findCavitySubRegion(subRegionId)
+    if not sr or not opts then
+        return self
+    end
+    if opts.maxDepth ~= nil then
+        sr.maxDepth = clamp(opts.maxDepth, 0.12, 1.0)
+    end
+    if opts.wallHalfWidth ~= nil then
+        sr.wallHalfWidth = math.max(4, opts.wallHalfWidth)
+    end
+    if opts.exitMargin ~= nil then
+        sr.exitMargin = math.max(0, opts.exitMargin)
+    end
+    if opts.entryAxis ~= nil then
+        sr.entryAxis = opts.entryAxis
+    end
+    if opts.minLockFingers ~= nil then
+        sr.minLockFingers = math.max(0, opts.minLockFingers)
+    end
+    if opts.blockLateralExit ~= nil then
+        sr.blockLateralExit = (opts.blockLateralExit == true)
+    end
+    if opts.constrainEntry ~= nil then
+        sr.constrainEntry = (opts.constrainEntry == true)
+    end
+    return self
+end
+
+function PartObject:getCavityLimits(subRegionId)
+    local sr = self:findCavitySubRegion(subRegionId)
+    if not sr then
+        return nil
+    end
+    return {
+        maxDepth = sr.maxDepth,
+        wallHalfWidth = sr.wallHalfWidth,
+        exitMargin = sr.exitMargin,
+        entryAxis = sr.entryAxis,
+        minLockFingers = sr.minLockFingers,
+        blockLateralExit = sr.blockLateralExit,
+        constrainEntry = sr.constrainEntry
+    }
 end
 
 function PartObject:getSubRegion(id)
@@ -364,6 +465,39 @@ function PartObject:hitTest(wx, wy)
     return false, nil, nil
 end
 
+local function getCavityFrame(sr)
+    local axis = sr.entryAxis or sr.depthAxis or { x = 0, y = -1 }
+    local ax = axis.x or 0
+    local ay = axis.y or -1
+    local len = math.sqrt(ax * ax + ay * ay)
+    if len <= 1e-5 then
+        ax, ay = 0, -1
+    else
+        ax, ay = ax / len, ay / len
+    end
+    local vx, vy = -ay, ax
+    local rx = sr.rx or (sr.width * 0.5)
+    local ry = (sr.shape == "circle") and rx or (sr.ry or (sr.height * 0.5))
+    local halfLen = math.max(8, math.abs(ax) * rx + math.abs(ay) * ry)
+    local maxProj = -halfLen + 2 * halfLen * clamp(sr.maxDepth or 0.70, 0.12, 1.0)
+    local maxLat = math.max(4, sr.wallHalfWidth or (rx * 0.76))
+    return ax, ay, vx, vy, halfLen, maxProj, maxLat
+end
+
+function PartObject:getCavityLocalCoords(wx, wy, subRegion)
+    local sr = self:findCavitySubRegion(type(subRegion) == "string" and subRegion or (subRegion and subRegion.id))
+    if not sr then
+        return 0, 0, 0, 0, 0
+    end
+    local ax, ay, vx, vy, halfLen, maxProj, maxLat = getCavityFrame(sr)
+    local lx, ly = self:worldToLocal(wx, wy)
+    local dx = lx - sr.offsetX
+    local dy = ly - sr.offsetY
+    local proj = dx * ax + dy * ay
+    local lat = dx * vx + dy * vy
+    return proj, lat, halfLen, maxProj, maxLat
+end
+
 function PartObject:getCavityDepth(wx, wy, subRegion)
     local sr = subRegion
     if type(subRegion) == "string" then
@@ -373,28 +507,86 @@ function PartObject:getCavityDepth(wx, wy, subRegion)
         return 0
     end
 
+    local ax, ay, _, _, halfLen = getCavityFrame(sr)
     local lx, ly = self:worldToLocal(wx, wy)
-    if not testSubRegionLocal(lx, ly, sr) then
-        return 0
+    local rel = (lx - sr.offsetX) * ax + (ly - sr.offsetY) * ay
+    return clamp((rel + halfLen) / (2 * halfLen), 0, 1)
+end
+
+function PartObject:constrainPointInCavity(wx, wy, subRegion)
+    local sr = subRegion
+    if type(subRegion) == "string" then
+        sr = self:getSubRegion(subRegion)
+    end
+    if not sr then
+        return false, wx, wy, false, 0, 0, 0
     end
 
-    if sr.depthAxis then
-        local ax = sr.depthAxis.x or 0
-        local ay = sr.depthAxis.y or 1
-        local len = math.sqrt(ax * ax + ay * ay)
-        if len > 1e-5 then
-            ax, ay = ax / len, ay / len
-            local span = (math.abs(ax) * (sr.rx or sr.width * 0.5) + math.abs(ay) * (sr.ry or sr.height * 0.5)) * 2
-            local rel = (lx - sr.offsetX) * ax + (ly - sr.offsetY) * ay
-            return clamp(rel / math.max(1, span) + 0.5, 0, 1)
+    local ax, ay, vx, vy, halfLen, maxProj, maxLat = getCavityFrame(sr)
+    local lx, ly = self:worldToLocal(wx, wy)
+    local dx = lx - sr.offsetX
+    local dy = ly - sr.offsetY
+    local proj = dx * ax + dy * ay
+    local lat = dx * vx + dy * vy
+
+    if proj < (-halfLen - (sr.exitMargin or 10)) then
+        return false, wx, wy, false, 0, 0, 0
+    end
+
+    local hitDepthStop = false
+    local depthExcess = 0
+    if proj > maxProj then
+        depthExcess = proj - maxProj
+        proj = maxProj
+        hitDepthStop = true
+    end
+
+    local hitSideWall = 0
+    local latExcess = 0
+    if sr.blockLateralExit then
+        if lat < -maxLat then
+            latExcess = lat + maxLat
+            lat = -maxLat
+            hitSideWall = -1
+        elseif lat > maxLat then
+            latExcess = lat - maxLat
+            lat = maxLat
+            hitSideWall = 1
         end
     end
 
-    local rx = math.max(1, sr.rx or sr.width * 0.5)
-    local ry = math.max(1, sr.ry or sr.height * 0.5)
-    local dx = (lx - sr.offsetX) / rx
-    local dy = (ly - sr.offsetY) / ry
-    return clamp(1.0 - math.sqrt(dx * dx + dy * dy), 0, 1)
+    local clampedLx = sr.offsetX + ax * proj + vx * lat
+    local clampedLy = sr.offsetY + ay * proj + vy * lat
+    local clampedWx, clampedWy = self:localToWorld(clampedLx, clampedLy)
+    return true, clampedWx, clampedWy, hitDepthStop, hitSideWall, depthExcess, latExcess
+end
+
+function PartObject:segmentCrossesCavityEntry(x1, y1, x2, y2, subRegion)
+    local sr = subRegion
+    if type(subRegion) == "string" then
+        sr = self:getSubRegion(subRegion)
+    end
+    if not sr then
+        return false
+    end
+
+    local ax, ay, vx, vy, halfLen, maxProj, maxLat = getCavityFrame(sr)
+    local lx1, ly1 = self:worldToLocal(x1, y1)
+    local lx2, ly2 = self:worldToLocal(x2, y2)
+
+    local p1 = (lx1 - sr.offsetX) * ax + (ly1 - sr.offsetY) * ay
+    local l1 = (lx1 - sr.offsetX) * vx + (ly1 - sr.offsetY) * vy
+    local p2 = (lx2 - sr.offsetX) * ax + (ly2 - sr.offsetY) * ay
+    local l2 = (lx2 - sr.offsetX) * vx + (ly2 - sr.offsetY) * vy
+
+    -- Must advance inward across the entry opening without starting behind the closed back wall
+    if p2 <= p1 or p1 > (maxProj + 10) or p2 < -halfLen then
+        return false
+    end
+
+    local t = clamp((-halfLen - p1) / math.max(1e-5, p2 - p1), 0, 1)
+    local lEntry = l1 + (l2 - l1) * t
+    return math.abs(lEntry) <= (maxLat + 14)
 end
 
 function PartObject:resolveTarget(entity)
@@ -477,6 +669,53 @@ local function drawSubRegion(sr)
     end
 end
 
+local function drawFrontTexture(self)
+    if not self.frontSpriteKey then
+        return
+    end
+    local drawable = Assets.get(self.frontSpriteKey, self.width, self.height, self.frontSpriteOpts or {
+        shape = "cavity_front",
+        bgColor = self.color,
+        borderColor = self.borderColor,
+        accentColor = self.accentColor
+    })
+    local dw, dh = drawable:getDimensions()
+    love.graphics.setColor(1, 1, 1, 1)
+    love.graphics.draw(
+        drawable,
+        -self.width * 0.5 + self.frontOffsetX,
+        -self.height * 0.5 + self.frontOffsetY,
+        0,
+        self.width / dw,
+        self.height / dh
+    )
+end
+
+local function drawCavityDebugGuides(sr)
+    local ax, ay, vx, vy, halfLen, maxProj, maxLat = getCavityFrame(sr)
+    local cx, cy = sr.offsetX, sr.offsetY
+
+    -- Depth stop bar (coral/amber)
+    local sx = cx + ax * maxProj
+    local sy = cy + ay * maxProj
+    love.graphics.setColor(1.0, 0.45, 0.34, 0.92)
+    love.graphics.setLineWidth(2.4)
+    love.graphics.line(sx - vx * maxLat, sy - vy * maxLat, sx + vx * maxLat, sy + vy * maxLat)
+
+    -- Lateral wall bars
+    local mx = cx - ax * halfLen
+    local my = cy - ay * halfLen
+    love.graphics.setColor(1.0, 0.72, 0.30, 0.85)
+    love.graphics.setLineWidth(2.0)
+    love.graphics.line(mx - vx * maxLat, my - vy * maxLat, sx - vx * maxLat, sy - vy * maxLat)
+    love.graphics.line(mx + vx * maxLat, my + vy * maxLat, sx + vx * maxLat, sy + vy * maxLat)
+
+    -- Entry opening indicator (green)
+    love.graphics.setColor(0.32, 0.95, 0.74, 0.85)
+    love.graphics.setLineWidth(1.8)
+    love.graphics.line(mx - vx * maxLat, my - vy * maxLat, mx + vx * maxLat, my + vy * maxLat)
+end
+
 function PartObject:draw(debugMode, entity)
     if not self.visible then
         return
@@ -546,20 +785,35 @@ function PartObject:draw(debugMode, entity)
         end
     end
 
-    -- Draw sub-regions (borders first, then surfaces, then cavities on top)
-    for _, sr in ipairs(self.subRegions) do
-        if sr.role == "border" then
-            drawSubRegion(sr)
+    -- Draw procedural sub-regions when no spriteKey replaces them
+    if not self.spriteKey then
+        for _, sr in ipairs(self.subRegions) do
+            if sr.role == "border" then
+                drawSubRegion(sr)
+            end
+        end
+        for _, sr in ipairs(self.subRegions) do
+            if sr.role ~= "border" and sr.role ~= "cavity" then
+                drawSubRegion(sr)
+            end
+        end
+        for _, sr in ipairs(self.subRegions) do
+            if sr.role == "cavity" then
+                drawSubRegion(sr)
+            end
         end
     end
-    for _, sr in ipairs(self.subRegions) do
-        if sr.role ~= "border" and sr.role ~= "cavity" then
-            drawSubRegion(sr)
-        end
+
+    -- If dual-textured and hand is NOT inserted, render front texture in normal layer
+    if self.frontSpriteKey and not self.overlayActive then
+        drawFrontTexture(self)
     end
-    for _, sr in ipairs(self.subRegions) do
-        if sr.role == "cavity" then
-            drawSubRegion(sr)
+
+    if debugMode then
+        for _, sr in ipairs(self.subRegions) do
+            if sr.role == "cavity" then
+                drawCavityDebugGuides(sr)
+            end
         end
     end
 
@@ -577,6 +831,34 @@ function PartObject:draw(debugMode, entity)
         love.graphics.setColor(0.88, 0.95, 1.0, 0.95)
         love.graphics.printf(tag, px - 72, py + self.height * 0.5 * self.scaleY + 5, 144, "center")
     end
+end
+
+function PartObject:drawOverlay(debugMode)
+    if not self.visible or not self.frontSpriteKey or not self.overlayActive then
+        return
+    end
+
+    local px, py = self:getWorldPosition()
+    love.graphics.push()
+    love.graphics.translate(px, py)
+    love.graphics.rotate(self.rotation)
+    love.graphics.scale(self.scaleX, self.scaleY)
+
+    drawFrontTexture(self)
+
+    if debugMode then
+        for _, sr in ipairs(self.subRegions) do
+            if sr.role == "cavity" then
+                drawCavityDebugGuides(sr)
+            end
+        end
+        love.graphics.setColor(0.06, 0.12, 0.14, 0.85)
+        love.graphics.rectangle("fill", -64, -self.height * 0.5 - 20, 128, 16, 4, 4)
+        love.graphics.setColor(0.36, 0.96, 0.80, 0.98)
+        love.graphics.printf("OVERLAY ON TOP", -64, -self.height * 0.5 - 19, 128, "center")
+    end
+
+    love.graphics.pop()
 end
 
 return PartObject

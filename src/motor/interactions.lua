@@ -58,6 +58,10 @@ function Interactions.new(opts)
         hoveredPartId = nil,
         hoveredSubRegionId = nil,
         hoveredDepth = 0,
+        lockedPart = nil,
+        lockedSubRegion = nil,
+        prevRawContactX = nil,
+        prevRawContactY = nil,
         elapsedTime = 0,
         rubSpeedThreshold = opts.rubSpeedThreshold or 42,
         rubEnergyThreshold = opts.rubEnergyThreshold or 24,
@@ -122,6 +126,14 @@ function Interactions:clear()
     self.rules = {}
     self.partStates = {}
     self.lastEvent = nil
+    self.lockedPart = nil
+    self.lockedSubRegion = nil
+    self.prevRawContactX = nil
+    self.prevRawContactY = nil
+end
+
+function Interactions:getLockState()
+    return self.lockedPart, self.lockedSubRegion
 end
 
 function Interactions:getPartState(partId)
@@ -229,6 +241,118 @@ function Interactions:dispatch(action, part, subRegionId, subRegion, depth, hand
     return firedCount
 end
 
+function Interactions:applyConstraints(dt, hand, entity, extraParts)
+    local clamped = math.min(dt or 0, 0.05)
+    if not hand then
+        return
+    end
+
+    local rawCx, rawCy = hand:getRawContactPoint()
+    local offX, offY = hand:getContactOffset()
+    local inContact = hand:isInContact()
+    local fingerCount = hand:getExtendedCount()
+    local parts = collectCandidateParts(entity, extraParts)
+
+    for _, part in ipairs(parts) do
+        part:setOverlayActive(false)
+    end
+
+    local function unlock()
+        self.lockedPart = nil
+        self.lockedSubRegion = nil
+        hand:clearConstraint()
+    end
+
+    if self.lockedPart and self.lockedSubRegion then
+        local part = self.lockedPart
+        local sr = self.lockedSubRegion
+        if (not inContact) or (not part.visible) or fingerCount < (sr.minLockFingers or 1) or (not sr.constrainEntry) then
+            unlock()
+        else
+            local stillInside, clx, cly, hitDepth, hitWall, dExc, lExc = part:constrainPointInCavity(rawCx, rawCy, sr)
+            if not stillInside then
+                unlock()
+            else
+                local depth = part:getCavityDepth(clx, cly, sr)
+                hand:applyConstraintPosition(clx - offX, cly - offY, {
+                    partId = part.id,
+                    subRegionId = sr.id,
+                    hitDepthStop = hitDepth,
+                    hitSideWall = hitWall,
+                    depth = depth
+                })
+                part:setOverlayActive(true)
+
+                if (hitDepth or hitWall ~= 0) and clamped > 0 then
+                    local pushX = rawCx - clx
+                    local pushY = rawCy - cly
+                    local pushLen = math.sqrt(pushX * pushX + pushY * pushY)
+                    if pushLen > 1e-4 then
+                        local mag = clamp((dExc + math.abs(lExc)) * 1.4, 0, 140) * clamped * 12
+                        part:impulse((pushX / pushLen) * mag, (pushY / pushLen) * mag)
+                    end
+                end
+            end
+        end
+    end
+
+    if (not self.lockedPart) and inContact then
+        for _, part in ipairs(parts) do
+            local minFingersRequired = nil
+            local matchedSr = nil
+
+            local hit, _, hitSub = part:hitTest(rawCx, rawCy)
+            if hit and hitSub and hitSub.role == "cavity" and hitSub.constrainEntry then
+                minFingersRequired = hitSub.minLockFingers or 1
+                if fingerCount >= minFingersRequired then
+                    if hand.justPressedContact then
+                        matchedSr = hitSub
+                    elseif self.prevRawContactX ~= nil then
+                        local prevProj, prevLat, _, maxProj, maxLat = part:getCavityLocalCoords(self.prevRawContactX, self.prevRawContactY, hitSub)
+                        if prevProj <= (maxProj + 10) and math.abs(prevLat) <= (maxLat + 14) then
+                            matchedSr = hitSub
+                        end
+                    else
+                        matchedSr = hitSub
+                    end
+                end
+            end
+
+            if (not matchedSr) and self.prevRawContactX ~= nil then
+                for _, sr in ipairs(part:getSubRegions()) do
+                    if sr.role == "cavity" and sr.constrainEntry and fingerCount >= (sr.minLockFingers or 1) then
+                        if part:segmentCrossesCavityEntry(self.prevRawContactX, self.prevRawContactY, rawCx, rawCy, sr) then
+                            matchedSr = sr
+                            break
+                        end
+                    end
+                end
+            end
+
+            if matchedSr then
+                local stillInside, clx, cly, hitDepth, hitWall = part:constrainPointInCavity(rawCx, rawCy, matchedSr)
+                if stillInside then
+                    self.lockedPart = part
+                    self.lockedSubRegion = matchedSr
+                    local depth = part:getCavityDepth(clx, cly, matchedSr)
+                    hand:applyConstraintPosition(clx - offX, cly - offY, {
+                        partId = part.id,
+                        subRegionId = matchedSr.id,
+                        hitDepthStop = hitDepth,
+                        hitSideWall = hitWall,
+                        depth = depth
+                    })
+                    part:setOverlayActive(true)
+                    break
+                end
+            end
+        end
+    end
+
+    self.prevRawContactX = rawCx
+    self.prevRawContactY = rawCy
+end
+
 function Interactions:update(dt, hand, entity, extraParts)
     local clamped = math.min(dt or 0, 0.05)
     if clamped <= 0 or not hand then
@@ -243,13 +367,19 @@ function Interactions:update(dt, hand, entity, extraParts)
     local hitSubId = nil
     local hitSub = nil
 
-    for _, part in ipairs(parts) do
-        local hit, subId, subObj = part:hitTest(cx, cy)
-        if hit then
-            hitPart = part
-            hitSubId = subId
-            hitSub = subObj
-            break
+    if self.lockedPart and self.lockedSubRegion and hand:isInContact() then
+        hitPart = self.lockedPart
+        hitSubId = self.lockedSubRegion.id
+        hitSub = self.lockedSubRegion
+    else
+        for _, part in ipairs(parts) do
+            local hit, subId, subObj = part:hitTest(cx, cy)
+            if hit then
+                hitPart = part
+                hitSubId = subId
+                hitSub = subObj
+                break
+            end
         end
     end
 

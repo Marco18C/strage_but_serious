@@ -109,6 +109,72 @@ local function createPlaceholderCanvas(key, w, h, opts)
         love.graphics.setLineWidth(2.5)
         love.graphics.rectangle("line", pad, pad, w - pad * 2, h - pad * 2, radius, radius)
         drawFaceGlyph(w, h, opts.mood or "calma", accent)
+    elseif shape == "cavity_back" then
+        local radius = math.min(20, math.min(w, h) * 0.20)
+        local cx, cy = w * 0.5, h * 0.5 + 2
+        local cavRx = w * 0.27
+        local cavRy = h * 0.28
+
+        love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or 0.96)
+        love.graphics.rectangle("fill", pad, pad, w - pad * 2, h - pad * 2, radius, radius)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.12)
+        love.graphics.rectangle("fill", pad + 5, pad + 5, w - (pad + 5) * 2, (h - pad * 2) * 0.34, math.max(0, radius - 4), math.max(0, radius - 4))
+        love.graphics.setColor(border[1], border[2], border[3], border[4] or 0.95)
+        love.graphics.setLineWidth(2.2)
+        love.graphics.rectangle("line", pad, pad, w - pad * 2, h - pad * 2, radius, radius)
+
+        -- Recessed interior chamber
+        love.graphics.setColor(0.04, 0.06, 0.10, 0.98)
+        love.graphics.ellipse("fill", cx, cy, cavRx, cavRy)
+        love.graphics.setColor(0.02, 0.03, 0.06, 0.92)
+        love.graphics.ellipse("fill", cx, cy - cavRy * 0.12, cavRx * 0.78, cavRy * 0.68)
+
+        -- Bottom entry opening guide notch
+        love.graphics.setColor(0.08, 0.13, 0.20, 0.95)
+        love.graphics.polygon("fill",
+            cx - cavRx * 0.48, cy + cavRy * 0.62,
+            cx + cavRx * 0.48, cy + cavRy * 0.62,
+            cx + cavRx * 0.65, h - pad - 4,
+            cx - cavRx * 0.65, h - pad - 4
+        )
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.65)
+        love.graphics.setLineWidth(2)
+        love.graphics.ellipse("line", cx, cy, cavRx, cavRy)
+        love.graphics.line(cx - cavRx * 0.42, h - pad - 10, cx, h - pad - 18, cx + cavRx * 0.42, h - pad - 10)
+    elseif shape == "cavity_front" then
+        local radius = math.min(20, math.min(w, h) * 0.20)
+        local cx, cy = w * 0.5, h * 0.5 + 2
+        local coverH = h * 0.56
+        local archRx = w * 0.27
+        local archY = cy + h * 0.04
+        local archRy = h * 0.20
+
+        -- Upper overlapping cover with arched cutout over the entry mouth
+        love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or 0.90)
+        love.graphics.rectangle("fill", pad, pad, w - pad * 2, coverH, radius, radius)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.16)
+        love.graphics.rectangle("fill", pad + 6, pad + 6, w - (pad + 6) * 2, coverH * 0.42, math.max(0, radius - 4), math.max(0, radius - 4))
+
+        -- Clear arched cutout at the lower lip so palm/lower fingers stay visible
+        love.graphics.setBlendMode("replace")
+        love.graphics.setColor(0, 0, 0, 0)
+        love.graphics.ellipse("fill", cx, archY + archRy * 0.72, archRx * 0.92, archRy)
+        love.graphics.setBlendMode("alpha")
+
+        -- Outer upper border and crisp glowing entry lip arc
+        love.graphics.setColor(border[1], border[2], border[3], border[4] or 0.95)
+        love.graphics.setLineWidth(2.4)
+        love.graphics.line(pad, pad + coverH, pad, pad + radius)
+        love.graphics.arc("line", "open", pad + radius, pad + radius, radius, math.pi, math.pi * 1.5)
+        love.graphics.line(pad + radius, pad, w - pad - radius, pad)
+        love.graphics.arc("line", "open", w - pad - radius, pad + radius, radius, -math.pi * 0.5, 0)
+        love.graphics.line(w - pad, pad + radius, w - pad, pad + coverH)
+
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.95)
+        love.graphics.setLineWidth(2.6)
+        love.graphics.line(pad, pad + coverH, cx - archRx * 0.92, pad + coverH)
+        love.graphics.line(cx + archRx * 0.92, pad + coverH, w - pad, pad + coverH)
+        love.graphics.arc("line", "open", cx, archY + archRy * 0.72, archRx * 0.92, math.pi, math.pi * 2)
     else
         local radius = (shape == "rounded") and math.min(14, math.min(w, h) * 0.18) or 0
         love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or 0.95)
@@ -120,9 +186,14 @@ local function createPlaceholderCanvas(key, w, h, opts)
         love.graphics.rectangle("line", pad, pad, w - pad * 2, h - pad * 2, radius, radius)
     end
 
-    -- Draw sprite key label cleanly at bottom or center
+    -- Draw sprite key label cleanly at bottom, top, or center
     love.graphics.setFont(w >= 110 and cachedFont13 or cachedFont11)
-    local labelY = (shape == "face") and (h - 20) or (h * 0.5 - 7)
+    local labelY = h * 0.5 - 7
+    if shape == "face" or shape == "cavity_back" then
+        labelY = h - 20
+    elseif shape == "cavity_front" then
+        labelY = 8
+    end
     love.graphics.setColor(0.05, 0.07, 0.10, 0.72)
     love.graphics.rectangle("fill", 8, labelY - 2, w - 16, 17, 4, 4)
     love.graphics.setColor(0.92, 0.96, 1.0, 0.95)

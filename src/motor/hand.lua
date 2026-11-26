@@ -96,6 +96,8 @@ function Hand.new(opts)
     return setmetatable({
         x = startX,
         y = startY,
+        rawX = startX,
+        rawY = startY,
         prevX = startX,
         prevY = startY,
         vx = 0,
@@ -108,6 +110,10 @@ function Hand.new(opts)
         cardinalDirection = "none",
         speedDeadzone = opts.speedDeadzone or 25,
         velSmoothing = opts.velSmoothing or 18,
+        isConstrained = false,
+        returningFromConstraint = false,
+        returnSpeed = opts.returnSpeed or 24,
+        constraintInfo = nil,
         spaceHeld = false,
         zSpring = Spring.new1D({
             value = 0,
@@ -131,16 +137,58 @@ end
 
 function Hand:setPosition(vx, vy)
     if vx ~= nil then
-        self.x = vx
+        self.rawX = vx
+        if not self.isConstrained and not self.returningFromConstraint then
+            self.x = vx
+        end
     end
     if vy ~= nil then
-        self.y = vy
+        self.rawY = vy
+        if not self.isConstrained and not self.returningFromConstraint then
+            self.y = vy
+        end
     end
     return self
 end
 
 function Hand:getPosition()
     return self.x, self.y
+end
+
+function Hand:getRawPosition()
+    return self.rawX, self.rawY
+end
+
+function Hand:getContactOffset()
+    local cx, cy = self:getContactPoint()
+    return cx - self.x, cy - self.y
+end
+
+function Hand:getRawContactPoint()
+    local offX, offY = self:getContactOffset()
+    return self.rawX + offX, self.rawY + offY
+end
+
+function Hand:applyConstraintPosition(palmX, palmY, info)
+    self.x = palmX
+    self.y = palmY
+    self.isConstrained = true
+    self.returningFromConstraint = false
+    self.constraintInfo = info
+    return self
+end
+
+function Hand:clearConstraint()
+    if self.isConstrained then
+        self.isConstrained = false
+        self.constraintInfo = nil
+        self.returningFromConstraint = true
+    end
+    return self
+end
+
+function Hand:isPositionConstrained()
+    return self.isConstrained, self.constraintInfo
 end
 
 function Hand:getVelocity()
@@ -195,12 +243,56 @@ function Hand:mousereleased(vx, vy, button)
     end
 end
 
-function Hand:update(dt)
+function Hand:updateControls(dt)
     local clamped = math.min(dt or 0, 0.05)
     if clamped <= 0 then
         self.justPressedContact = false
         self.justReleasedContact = false
         return
+    end
+
+    local prevContact = self.inContact
+    local z = self.zSpring:update(clamped)
+    self.inContact = (z >= self.contactThreshold)
+    self.justPressedContact = (not prevContact) and self.inContact
+    self.justReleasedContact = prevContact and (not self.inContact)
+
+    if self.inContact then
+        self.contactTime = self.contactTime + clamped
+    else
+        self.contactTime = 0
+    end
+
+    for _, key in ipairs(self.fingerOrder) do
+        local f = self.fingers[key]
+        f.extension = f.spring:update(clamped)
+        f.active = f.held or (f.extension >= 0.48)
+    end
+end
+
+function Hand:updateKinematics(dt)
+    local clamped = math.min(dt or 0, 0.05)
+    if clamped <= 0 then
+        return
+    end
+
+    if not self.isConstrained then
+        if self.returningFromConstraint then
+            local dx = self.rawX - self.x
+            local dy = self.rawY - self.y
+            if (dx * dx + dy * dy) <= 2.25 then
+                self.x = self.rawX
+                self.y = self.rawY
+                self.returningFromConstraint = false
+            else
+                local alpha = clamp(clamped * self.returnSpeed, 0, 1)
+                self.x = self.x + dx * alpha
+                self.y = self.y + dy * alpha
+            end
+        else
+            self.x = self.rawX
+            self.y = self.rawY
+        end
     end
 
     local rawVx = (self.x - self.prevX) / clamped
@@ -224,24 +316,11 @@ function Hand:update(dt)
         self.direction = "none"
         self.cardinalDirection = "none"
     end
+end
 
-    local prevContact = self.inContact
-    local z = self.zSpring:update(clamped)
-    self.inContact = (z >= self.contactThreshold)
-    self.justPressedContact = (not prevContact) and self.inContact
-    self.justReleasedContact = prevContact and (not self.inContact)
-
-    if self.inContact then
-        self.contactTime = self.contactTime + clamped
-    else
-        self.contactTime = 0
-    end
-
-    for _, key in ipairs(self.fingerOrder) do
-        local f = self.fingers[key]
-        f.extension = f.spring:update(clamped)
-        f.active = f.held or (f.extension >= 0.48)
-    end
+function Hand:update(dt)
+    self:updateControls(dt)
+    self:updateKinematics(dt)
 end
 
 function Hand:isInContact()
@@ -438,13 +517,21 @@ function Hand:draw(debugMode)
     love.graphics.rectangle("fill", -11, 5, 22 * z, 5, 2, 2)
     love.graphics.pop()
 
-    if debugMode and self.speed > 5 then
-        local vxScaled = clamp(self.vx * 0.12, -90, 90)
-        local vyScaled = clamp(self.vy * 0.12, -90, 90)
-        love.graphics.setColor(1.0, 0.78, 0.30, 0.9)
-        love.graphics.setLineWidth(2)
-        love.graphics.line(cx, cy, cx + vxScaled, cy + vyScaled)
-        love.graphics.circle("fill", cx + vxScaled, cy + vyScaled, 3.5)
+    if debugMode then
+        if self.isConstrained then
+            love.graphics.setColor(0.98, 0.56, 0.34, 0.65)
+            love.graphics.setLineWidth(1.5)
+            love.graphics.line(self.x, self.y, self.rawX, self.rawY)
+            love.graphics.circle("line", self.rawX, self.rawY, 10)
+        end
+        if self.speed > 5 then
+            local vxScaled = clamp(self.vx * 0.12, -90, 90)
+            local vyScaled = clamp(self.vy * 0.12, -90, 90)
+            love.graphics.setColor(1.0, 0.78, 0.30, 0.9)
+            love.graphics.setLineWidth(2)
+            love.graphics.line(cx, cy, cx + vxScaled, cy + vyScaled)
+            love.graphics.circle("fill", cx + vxScaled, cy + vyScaled, 3.5)
+        end
     end
 end
 

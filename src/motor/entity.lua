@@ -678,4 +678,28 @@ function Entity:draw(debugMode)
     end
 end
 
+function Entity:drawForeground(debugMode)
+    local overlays = {}
+    for idx, part in ipairs(self.parts) do
+        if part.visible and part.frontSpriteKey and part.overlayActive then
+            overlays[#overlays + 1] = {
+                zIndex = part.zIndex or 0,
+                order = idx,
+                part = part
+            }
+        end
+    end
+
+    table.sort(overlays, function(a, b)
+        if a.zIndex == b.zIndex then
+            return a.order < b.order
+        end
+        return a.zIndex < b.zIndex
+    end)
+
+    for _, item in ipairs(overlays) do
+        item.part:drawOverlay(debugMode, self)
+    end
+end
+
 return Entity
