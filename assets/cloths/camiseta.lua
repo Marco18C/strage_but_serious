@@ -25,7 +25,7 @@ return {
         " N N . . . . N N ",
         " N N . . . . N N ", -- Fila 2: parte superior de mangas y base curva del escote
         " N N N N N N N N ", -- Fila 3: mangas completas y zona pectoral
-        " C N N N N N N C ", -- Fila 4: axilas recortadas y laterales superiores del tronco
+        " N N N N N N N N ", -- Fila 4: axilas recortadas y laterales superiores del tronco
         " C N N N N N N C ", -- Fila 5: laterales medios (cintura)
         " C N N N N N N C ", -- Fila 6: laterales bajos
         " A N N N N N N A ", -- Fila 7: esquinas del dobladillo con mayor probabilidad de snag
@@ -35,12 +35,12 @@ return {
 
     -- Dimensiones base antes de ajustar al BodyMesh (ajustadas para mantener proporciones)
     width = 210,
-    height = 158,
+    height = 138,
 
     -- Ajustes finos por nodo "(col,row)" en coordenadas base locales:
-    -- Compacta ligeramente las columnas de las mangas (1, 2, 8, 9) y suaviza el escote.
+    -- Compacta ligeramente las columnas de las mangas (1, 2, 8, 9).
     nodeOffsets = {
-        ["1,2"] = { 46, 4 },   ["1,3"] = { 46, 6 },
+        ["1,1"] = { 46, 4 },   ["1,2"] = { 46, 6 },
         ["2,1"] = { 20, 2 },   ["2,2"] = { 20, 1 },  ["2,3"] = { 20, 2 },
         ["4,2"] = { 0, 3 },    ["5,2"] = { 0, 5 },   ["6,2"] = { 0, 3 },
         ["8,1"] = { -20, 2 },  ["8,2"] = { -20, 1 }, ["8,3"] = { -20, 2 },
@@ -67,8 +67,8 @@ return {
 
     -- Dinamica de tejido resistente (no rompible)
     damping = 0.95,
-    stiffness = 0.88,
-    elasticity = 0.42,
+    stiffness = 10.88,
+    elasticity = 0.22,
     iterations = 6,
     enableShear = true,
     breakable = false,

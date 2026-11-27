@@ -29,16 +29,36 @@ local function closestPointOnSegment(px, py, x1, y1, x2, y2)
     return x1 + vx * t, y1 + vy * t, t
 end
 
+local function applySegmentOffset(ox, oy, refAngle, isLocal)
+    local x = ox or 0
+    local y = oy or 0
+    if x == 0 and y == 0 then
+        return 0, 0
+    end
+    if not isLocal then
+        return x, y
+    end
+    local rot = refAngle - math.pi * 0.5
+    local c = math.cos(rot)
+    local s = math.sin(rot)
+    return x * c - y * s, x * s + y * c
+end
+
 function Limb.new(opts)
     opts = opts or {}
+
+    local startX = opts.x or opts.baseX or 540
+    local startY = opts.y or opts.baseY or 410
 
     local self = setmetatable({
         id = opts.id or "limb_1",
         label = opts.label or "Extremidad",
         zIndex = opts.zIndex or 12,
         visible = (opts.visible ~= false),
-        baseX = opts.x or opts.baseX or 540,
-        baseY = opts.y or opts.baseY or 410,
+        baseX = startX,
+        baseY = startY,
+        lastAnchorX = startX,
+        lastAnchorY = startY,
         anchorOffsetX = opts.anchorOffsetX or 0,
         anchorOffsetY = opts.anchorOffsetY or 0,
         anchorNodeId = opts.anchorNodeId or nil,
@@ -119,10 +139,19 @@ function Limb.new(opts)
             angularVel = 0,
             prevAngularVel = 0,
             inertiaCoupling = def.inertiaCoupling or 0.42,
+            offsetX = def.offsetX or 0,
+            offsetY = def.offsetY or 0,
+            pivotOffsetX = def.pivotOffsetX or 0,
+            pivotOffsetY = def.pivotOffsetY or 0,
+            localOffset = (def.localOffset ~= false),
+            jointInX = self.baseX,
+            jointInY = self.baseY,
             x0 = self.baseX,
             y0 = self.baseY,
             x1 = self.baseX,
             y1 = self.baseY + (def.length or 90),
+            endPivotX = self.baseX,
+            endPivotY = self.baseY + (def.length or 90),
             prevMidX = nil,
             prevMidY = nil,
             vx = 0,
@@ -173,21 +202,93 @@ function Limb.new(opts)
     return self
 end
 
-function Limb:syncKinematicsOnly()
-    local px, py = self.baseX + self.anchorOffsetX, self.baseY + self.anchorOffsetY
+function Limb:syncKinematicsOnly(resetVelocityHistory)
+    local px = (self.lastAnchorX or self.baseX) + self.anchorOffsetX
+    local py = (self.lastAnchorY or self.baseY) + self.anchorOffsetY
     local parentAngle = 0
     for idx, seg in ipairs(self.segments) do
         local jAngle = seg.angleSpring:getValue()
         local worldAngle = (idx == 1) and jAngle or (parentAngle + jAngle)
         seg.worldAngle = worldAngle
-        seg.x0 = px
-        seg.y0 = py
-        seg.x1 = px + math.cos(worldAngle) * seg.length
-        seg.y1 = py + math.sin(worldAngle) * seg.length
+        seg.jointInX = px
+        seg.jointInY = py
+
+        local refAngle = (idx == 1) and worldAngle or parentAngle
+        local isLocal = (seg.localOffset ~= false)
+        local offX, offY = applySegmentOffset(seg.offsetX, seg.offsetY, refAngle, isLocal)
+        seg.x0 = px + offX
+        seg.y0 = py + offY
+        seg.x1 = seg.x0 + math.cos(worldAngle) * seg.length
+        seg.y1 = seg.y0 + math.sin(worldAngle) * seg.length
+
+        local pivX, pivY = applySegmentOffset(seg.pivotOffsetX, seg.pivotOffsetY, worldAngle, isLocal)
+        seg.endPivotX = seg.x1 + pivX
+        seg.endPivotY = seg.y1 + pivY
+
+        if resetVelocityHistory then
+            seg.prevMidX = (seg.x0 + seg.x1) * 0.5
+            seg.prevMidY = (seg.y0 + seg.y1) * 0.5
+        end
+
         seg.activeTextureKey = self.multiTextureEnabled and seg.textures[seg.activeVariant] or seg.textures.single
-        px, py = seg.x1, seg.y1
+        px, py = seg.endPivotX, seg.endPivotY
         parentAngle = worldAngle
     end
+    return self
+end
+
+function Limb:setSegmentOffset(segIdx, ox, oy, localOffset)
+    local seg = self.segments[segIdx or 1]
+    if not seg then
+        return self
+    end
+    if ox ~= nil then
+        seg.offsetX = ox
+    end
+    if oy ~= nil then
+        seg.offsetY = oy
+    end
+    if localOffset ~= nil then
+        seg.localOffset = (localOffset == true)
+    end
+    self:syncKinematicsOnly(true)
+    return self
+end
+
+function Limb:setSegmentPivotOffset(segIdx, pox, poy, localOffset)
+    local seg = self.segments[segIdx or 1]
+    if not seg then
+        return self
+    end
+    if pox ~= nil then
+        seg.pivotOffsetX = pox
+    end
+    if poy ~= nil then
+        seg.pivotOffsetY = poy
+    end
+    if localOffset ~= nil then
+        seg.localOffset = (localOffset == true)
+    end
+    self:syncKinematicsOnly(true)
+    return self
+end
+
+function Limb:setSegmentLocalOffset(segIdx, isLocal)
+    local seg = self.segments[segIdx or 1]
+    if not seg then
+        return self
+    end
+    seg.localOffset = (isLocal == true)
+    self:syncKinematicsOnly(true)
+    return self
+end
+
+function Limb:getSegmentOffset(segIdx)
+    local seg = self.segments[segIdx or 1]
+    if not seg then
+        return 0, 0, true, 0, 0
+    end
+    return seg.offsetX or 0, seg.offsetY or 0, (seg.localOffset ~= false), seg.pivotOffsetX or 0, seg.pivotOffsetY or 0
 end
 
 function Limb:setMultiTextureEnabled(enabled)
@@ -277,10 +378,19 @@ function Limb:getSegmentState(segIdx)
     local bx, by = seg.sideBSpring:getPosition()
     return {
         id = seg.id,
+        jointInX = seg.jointInX,
+        jointInY = seg.jointInY,
         x0 = seg.x0,
         y0 = seg.y0,
         x1 = seg.x1,
         y1 = seg.y1,
+        endPivotX = seg.endPivotX,
+        endPivotY = seg.endPivotY,
+        offsetX = seg.offsetX or 0,
+        offsetY = seg.offsetY or 0,
+        pivotOffsetX = seg.pivotOffsetX or 0,
+        pivotOffsetY = seg.pivotOffsetY or 0,
+        localOffset = (seg.localOffset ~= false),
         length = seg.length,
         worldAngle = seg.worldAngle,
         angularVel = seg.angularVel,
@@ -416,6 +526,9 @@ function Limb:update(dt, entity, bodyMesh)
         anchorY = self.baseY + (ey - ry) * self.followFactor
     end
 
+    self.lastAnchorX = anchorX
+    self.lastAnchorY = anchorY
+
     local px = anchorX + self.anchorOffsetX
     local py = anchorY + self.anchorOffsetY
     local parentAngle = 0
@@ -435,10 +548,20 @@ function Limb:update(dt, entity, bodyMesh)
         local angAccel = clamp((seg.angularVel - prevAngularVel) / clamped, -55, 55)
 
         seg.worldAngle = worldAngle
-        seg.x0 = px
-        seg.y0 = py
-        seg.x1 = px + math.cos(worldAngle) * seg.length
-        seg.y1 = py + math.sin(worldAngle) * seg.length
+        seg.jointInX = px
+        seg.jointInY = py
+
+        local refAngle = (idx == 1) and worldAngle or parentAngle
+        local isLocal = (seg.localOffset ~= false)
+        local offX, offY = applySegmentOffset(seg.offsetX, seg.offsetY, refAngle, isLocal)
+        seg.x0 = px + offX
+        seg.y0 = py + offY
+        seg.x1 = seg.x0 + math.cos(worldAngle) * seg.length
+        seg.y1 = seg.y0 + math.sin(worldAngle) * seg.length
+
+        local pivX, pivY = applySegmentOffset(seg.pivotOffsetX, seg.pivotOffsetY, worldAngle, isLocal)
+        seg.endPivotX = seg.x1 + pivX
+        seg.endPivotY = seg.y1 + pivY
 
         local midX = (seg.x0 + seg.x1) * 0.5
         local midY = (seg.y0 + seg.y1) * 0.5
@@ -506,8 +629,8 @@ function Limb:update(dt, entity, bodyMesh)
             end
         end
 
-        px = seg.x1
-        py = seg.y1
+        px = seg.endPivotX
+        py = seg.endPivotY
         parentAngle = worldAngle
         parentAngAccel = angAccel
     end
@@ -583,6 +706,20 @@ function Limb:draw(debugMode)
         end
 
         for idx, seg in ipairs(self.segments) do
+            -- Offset connectors (jointIn -> base, tip -> endPivot) when non-zero
+            if (seg.x0 - seg.jointInX) ^ 2 + (seg.y0 - seg.jointInY) ^ 2 > 0.25 then
+                love.graphics.setColor(0.95, 0.55, 0.98, 0.85)
+                love.graphics.setLineWidth(1.4)
+                love.graphics.line(seg.jointInX, seg.jointInY, seg.x0, seg.y0)
+                love.graphics.circle("line", seg.jointInX, seg.jointInY, 3)
+            end
+            if (seg.endPivotX - seg.x1) ^ 2 + (seg.endPivotY - seg.y1) ^ 2 > 0.25 then
+                love.graphics.setColor(0.55, 0.85, 1.0, 0.85)
+                love.graphics.setLineWidth(1.4)
+                love.graphics.line(seg.x1, seg.y1, seg.endPivotX, seg.endPivotY)
+                love.graphics.circle("line", seg.endPivotX, seg.endPivotY, 3)
+            end
+
             -- Rigid bone axis
             love.graphics.setColor(1.0, 0.96, 0.45, 0.92)
             love.graphics.setLineWidth(2.2)
