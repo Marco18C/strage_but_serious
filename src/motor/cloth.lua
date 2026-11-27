@@ -407,12 +407,35 @@ local function sweepSegmentAgainstAABB(x0, y0, x1, y1, hw, hh)
     return true, tMin, hitNx, hitNy, tMax
 end
 
-local function sweepSegmentAgainstCapsule(x0, y0, x1, y1, x1c, y1c, x2c, y2c, R)
+local function intersectLocalSegmentSide(lx0, ly0, du, dv, ax, ay, bx, by, nx, ny)
+    local dABx = bx - ax
+    local dABy = by - ay
+    local denom = du * dABy - dv * dABx
+    if math.abs(denom) <= 1e-8 then
+        return false
+    end
+    local rx = ax - lx0
+    local ry = ay - ly0
+    local t = (rx * dABy - ry * dABx) / denom
+    local s = (rx * dv - ry * du) / denom
+    if t >= 0 and t <= 1 and s >= 0 and s <= 1 and (du * nx + dv * ny) <= 0 then
+        return true, t
+    end
+    return false
+end
+
+local function sweepSegmentAgainstCapsule(x0, y0, x1, y1, x1c, y1c, x2c, y2c, R1, R2)
+    R1 = R1 or 0
+    R2 = R2 or R1
+    if R1 <= 1e-4 and R2 <= 1e-4 then
+        return false
+    end
     local vx = x2c - x1c
     local vy = y2c - y1c
     local segLen = math.sqrt(vx * vx + vy * vy)
     if segLen <= 1e-5 then
-        return sweepSegmentAgainstCircle(x0, y0, x1, y1, x1c, y1c, R)
+        local rMax = math.max(R1, R2)
+        return (rMax > 1e-4) and sweepSegmentAgainstCircle(x0, y0, x1, y1, x1c, y1c, rMax) or false
     end
 
     local ux = vx / segLen
@@ -431,26 +454,68 @@ local function sweepSegmentAgainstCapsule(x0, y0, x1, y1, x1c, y1c, x2c, y2c, R)
     local bestNx, bestNy = 0, -1
     local anyHit = false
 
-    local hRect, tRect, rNx, rNy = sweepSegmentAgainstAABB(lx0, ly0, lx1, ly1, segLen * 0.5, R)
-    if hRect and tRect < bestT then
-        bestT = tRect
-        bestNx = rNx * ux + rNy * pxAxis
-        bestNy = rNx * uy + rNy * pyAxis
-        anyHit = true
+    if math.abs(R1 - R2) <= 1e-4 then
+        local hRect, tRect, rNx, rNy = sweepSegmentAgainstAABB(lx0, ly0, lx1, ly1, segLen * 0.5, R1)
+        if hRect and tRect < bestT then
+            bestT = tRect
+            bestNx = rNx * ux + rNy * pxAxis
+            bestNy = rNx * uy + rNy * pyAxis
+            anyHit = true
+        end
+    else
+        local halfLen = segLen * 0.5
+        local slopeX = segLen
+        local slopeY = R2 - R1
+        local nLen = math.sqrt(slopeX * slopeX + slopeY * slopeY)
+        local nTopU, nTopV = -slopeY / nLen, slopeX / nLen
+        local nBotU, nBotV = -slopeY / nLen, -slopeX / nLen
+
+        if math.abs(lx0) <= halfLen then
+            local alpha = (lx0 + halfLen) / segLen
+            local rAt0 = R1 + (R2 - R1) * alpha
+            if math.abs(ly0) <= rAt0 then
+                bestT = 0
+                local lnx = (ly0 >= 0) and nTopU or nBotU
+                local lny = (ly0 >= 0) and nTopV or nBotV
+                bestNx = lnx * ux + lny * pxAxis
+                bestNy = lnx * uy + lny * pyAxis
+                anyHit = true
+            end
+        end
+
+        local du, dv = lx1 - lx0, ly1 - ly0
+        local hTop, tTop = intersectLocalSegmentSide(lx0, ly0, du, dv, -halfLen, R1, halfLen, R2, nTopU, nTopV)
+        if hTop and tTop < bestT then
+            bestT = tTop
+            bestNx = nTopU * ux + nTopV * pxAxis
+            bestNy = nTopU * uy + nTopV * pyAxis
+            anyHit = true
+        end
+        local hBot, tBot = intersectLocalSegmentSide(lx0, ly0, du, dv, -halfLen, -R1, halfLen, -R2, nBotU, nBotV)
+        if hBot and tBot < bestT then
+            bestT = tBot
+            bestNx = nBotU * ux + nBotV * pxAxis
+            bestNy = nBotU * uy + nBotV * pyAxis
+            anyHit = true
+        end
     end
 
-    local h1, t1, c1Nx, c1Ny = sweepSegmentAgainstCircle(x0, y0, x1, y1, x1c, y1c, R)
-    if h1 and t1 < bestT then
-        bestT = t1
-        bestNx, bestNy = c1Nx, c1Ny
-        anyHit = true
+    if R1 > 1e-4 then
+        local h1, t1, c1Nx, c1Ny = sweepSegmentAgainstCircle(x0, y0, x1, y1, x1c, y1c, R1)
+        if h1 and t1 < bestT then
+            bestT = t1
+            bestNx, bestNy = c1Nx, c1Ny
+            anyHit = true
+        end
     end
 
-    local h2, t2, c2Nx, c2Ny = sweepSegmentAgainstCircle(x0, y0, x1, y1, x2c, y2c, R)
-    if h2 and t2 < bestT then
-        bestT = t2
-        bestNx, bestNy = c2Nx, c2Ny
-        anyHit = true
+    if R2 > 1e-4 then
+        local h2, t2, c2Nx, c2Ny = sweepSegmentAgainstCircle(x0, y0, x1, y1, x2c, y2c, R2)
+        if h2 and t2 < bestT then
+            bestT = t2
+            bestNx, bestNy = c2Nx, c2Ny
+            anyHit = true
+        end
     end
 
     if not anyHit then
@@ -649,20 +714,26 @@ local function buildColliders(bodyMesh, parts, limbs)
         for _, limb in ipairs(limbs) do
             if limb and limb.visible and limb.getCollisionCapsules then
                 for segIdx, cap in ipairs(limb:getCollisionCapsules()) do
-                    cols[#cols + 1] = {
-                        kind = "capsule",
-                        sourceType = "limb",
-                        id = limb.id .. "_pivot_" .. tostring(segIdx),
-                        segIdx = segIdx,
-                        x1 = cap.x1,
-                        y1 = cap.y1,
-                        x2 = cap.x2,
-                        y2 = cap.y2,
-                        r = cap.radius,
-                        vx = cap.vx or 0,
-                        vy = cap.vy or 0,
-                        ref = limb
-                    }
+                    local r1 = (cap.radius1 ~= nil) and cap.radius1 or (cap.radius or 0)
+                    local r2 = (cap.radius2 ~= nil) and cap.radius2 or (cap.radius or 0)
+                    if math.max(r1, r2) > 1e-4 then
+                        cols[#cols + 1] = {
+                            kind = "capsule",
+                            sourceType = "limb",
+                            id = limb.id .. "_pivot_" .. tostring(segIdx),
+                            segIdx = segIdx,
+                            x1 = cap.x1,
+                            y1 = cap.y1,
+                            x2 = cap.x2,
+                            y2 = cap.y2,
+                            r = (r1 + r2) * 0.5,
+                            r1 = r1,
+                            r2 = r2,
+                            vx = cap.vx or 0,
+                            vy = cap.vy or 0,
+                            ref = limb
+                        }
+                    end
                 end
             end
         end
@@ -685,17 +756,22 @@ local function projectPointOutOfCollider(px, py, radius, col)
             return true, px + nx * pen, py + ny * pen, pen, nx, ny
         end
     elseif col.kind == "capsule" then
-        local cx, cy = closestPointOnSegment(px, py, col.x1, col.y1, col.x2, col.y2)
-        local minDist = col.r + radius
-        local dx = px - cx
-        local dy = py - cy
-        local dSq = dx * dx + dy * dy
-        if dSq < minDist * minDist then
-            local dist = math.sqrt(dSq)
-            local nx = (dist > 1e-5) and (dx / dist) or 0
-            local ny = (dist > 1e-5) and (dy / dist) or -1
-            local pen = (minDist - dist) + SURFACE_EPS
-            return true, px + nx * pen, py + ny * pen, pen, nx, ny
+        local cx, cy, tCap = closestPointOnSegment(px, py, col.x1, col.y1, col.x2, col.y2)
+        local r1 = (col.r1 ~= nil) and col.r1 or col.r
+        local r2 = (col.r2 ~= nil) and col.r2 or col.r
+        local capR = r1 + (r2 - r1) * tCap
+        if capR > 1e-4 then
+            local minDist = capR + radius
+            local dx = px - cx
+            local dy = py - cy
+            local dSq = dx * dx + dy * dy
+            if dSq < minDist * minDist then
+                local dist = math.sqrt(dSq)
+                local nx = (dist > 1e-5) and (dx / dist) or 0
+                local ny = (dist > 1e-5) and (dy / dist) or -1
+                local pen = (minDist - dist) + SURFACE_EPS
+                return true, px + nx * pen, py + ny * pen, pen, nx, ny
+            end
         end
     elseif col.kind == "box" then
         local rx = px - col.x
@@ -736,7 +812,14 @@ local function sweepPointAgainstCollider(x0, y0, x1, y1, radius, col)
     if col.kind == "circle" then
         return sweepSegmentAgainstCircle(x0, y0, x1, y1, col.x, col.y, col.r + radius)
     elseif col.kind == "capsule" then
-        return sweepSegmentAgainstCapsule(x0, y0, x1, y1, col.x1, col.y1, col.x2, col.y2, col.r + radius)
+        local r1 = (col.r1 ~= nil) and col.r1 or col.r
+        local r2 = (col.r2 ~= nil) and col.r2 or col.r
+        if r1 <= 1e-4 and r2 <= 1e-4 then
+            return false
+        end
+        return sweepSegmentAgainstCapsule(x0, y0, x1, y1, col.x1, col.y1, col.x2, col.y2,
+            (r1 > 1e-4) and (r1 + radius) or 0,
+            (r2 > 1e-4) and (r2 + radius) or 0)
     elseif col.kind == "box" then
         local rx0, ry0 = x0 - col.x, y0 - col.y
         local rx1, ry1 = x1 - col.x, y1 - col.y
@@ -917,8 +1000,14 @@ local function projectSegmentOutOfCollider(a, b, prevAx, prevAy, prevBx, prevBy,
             end
         end
     elseif col.kind == "capsule" then
-        local c1x, c1y, tSeg, c2x, c2y = closestPointsBetweenSegments(a.x, a.y, b.x, b.y, col.x1, col.y1, col.x2, col.y2)
-        local minDist = col.r + sr
+        local c1x, c1y, tSeg, c2x, c2y, tCap = closestPointsBetweenSegments(a.x, a.y, b.x, b.y, col.x1, col.y1, col.x2, col.y2)
+        local r1 = (col.r1 ~= nil) and col.r1 or col.r
+        local r2 = (col.r2 ~= nil) and col.r2 or col.r
+        local capR = r1 + (r2 - r1) * (tCap or 0.5)
+        if capR <= 1e-4 then
+            return false
+        end
+        local minDist = capR + sr
         local dx = c1x - c2x
         local dy = c1y - c2y
         local dSq = dx * dx + dy * dy
@@ -929,7 +1018,9 @@ local function projectSegmentOutOfCollider(a, b, prevAx, prevAy, prevBx, prevBy,
             local v0y = pc1y - pc2y
             local v0LenSq = v0x * v0x + v0y * v0y
             if v0LenSq > 1e-6 and (v0x * dx + v0y * dy) < 0 then
-                local sweptHit = sweepSegmentAgainstCapsule(pc1x, pc1y, c1x, c1y, col.x1, col.y1, col.x2, col.y2, minDist)
+                local sweptHit = sweepSegmentAgainstCapsule(pc1x, pc1y, c1x, c1y, col.x1, col.y1, col.x2, col.y2,
+                    (r1 > 1e-4) and (r1 + sr) or 0,
+                    (r2 > 1e-4) and (r2 + sr) or 0)
                 if sweptHit or dSq < minDist * minDist then
                     local v0Len = math.sqrt(v0LenSq)
                     local nx, ny = v0x / v0Len, v0y / v0Len

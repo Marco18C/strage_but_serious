@@ -44,6 +44,115 @@ local function applySegmentOffset(ox, oy, refAngle, isLocal)
     return x * c - y * s, x * s + y * c
 end
 
+local END_KEY_ALIASES = {
+    start = "start",
+    base = "start",
+    begin = "start",
+    origin = "start",
+    a = "start",
+    [1] = "start",
+    ["end"] = "end",
+    tip = "end",
+    pivot = "end",
+    final = "end",
+    b = "end",
+    [2] = "end",
+    both = "both",
+    all = "both"
+}
+
+local function normalizeEndKey(endName)
+    if type(endName) == "string" then
+        return END_KEY_ALIASES[string.lower(endName)]
+    end
+    return END_KEY_ALIASES[endName]
+end
+
+local function makeEndHitboxConfig(raw, fallback)
+    raw = raw or {}
+    fallback = fallback or {}
+    local baseR = raw.baseRadius
+    if baseR == nil then
+        baseR = fallback.baseRadius
+    end
+    return {
+        localOffsetX = raw.localOffsetX or fallback.localOffsetX or 0,
+        localOffsetY = raw.localOffsetY or fallback.localOffsetY or 0,
+        worldOffsetX = raw.worldOffsetX or fallback.worldOffsetX or 0,
+        worldOffsetY = raw.worldOffsetY or fallback.worldOffsetY or 0,
+        radiusOffset = raw.radiusOffset or fallback.radiusOffset or 0,
+        baseRadius = (baseR ~= nil and baseR ~= false) and math.max(0, baseR) or nil
+    }
+end
+
+local function applyEndHitboxPatch(target, patch)
+    if not target or type(patch) ~= "table" then
+        return
+    end
+    if patch.localOffsetX ~= nil then
+        target.localOffsetX = patch.localOffsetX
+    end
+    if patch.localOffsetY ~= nil then
+        target.localOffsetY = patch.localOffsetY
+    end
+    if patch.worldOffsetX ~= nil then
+        target.worldOffsetX = patch.worldOffsetX
+    end
+    if patch.worldOffsetY ~= nil then
+        target.worldOffsetY = patch.worldOffsetY
+    end
+    if patch.radiusOffset ~= nil then
+        target.radiusOffset = patch.radiusOffset
+    end
+    if patch.baseRadius ~= nil then
+        target.baseRadius = (patch.baseRadius == false) and nil or math.max(0, patch.baseRadius)
+    end
+end
+
+local function resolveSegmentBaseRadius(seg)
+    local rA = seg.baseWidth * 0.5 * seg.sideAScale
+    local rB = seg.baseWidth * 0.5 * seg.sideBScale
+    return (rA + rB) * 0.5
+end
+
+local function resolveEndHitbox(limb, seg, segIdx, endKey)
+    local key = normalizeEndKey(endKey)
+    if key ~= "start" then
+        key = "end"
+    end
+    local bx = (key == "start") and seg.x0 or seg.x1
+    local by = (key == "start") and seg.y0 or seg.y1
+    local cfg = seg.endHitboxes and seg.endHitboxes[key] or nil
+    local lox = (cfg and cfg.localOffsetX) or 0
+    local loy = (cfg and cfg.localOffsetY) or 0
+    local wox = (cfg and cfg.worldOffsetX) or 0
+    local woy = (cfg and cfg.worldOffsetY) or 0
+    local rOff = (cfg and cfg.radiusOffset) or 0
+    local rotX, rotY = applySegmentOffset(lox, loy, seg.worldAngle, true)
+    local baseR = (cfg and cfg.baseRadius ~= nil) and math.max(0, cfg.baseRadius) or resolveSegmentBaseRadius(seg)
+    local effR = math.max(0, baseR + rOff)
+
+    return {
+        id = limb.id .. "_" .. seg.id .. "_" .. key,
+        segIdx = segIdx,
+        segId = seg.id,
+        endKey = key,
+        baseX = bx,
+        baseY = by,
+        x = bx + rotX + wox,
+        y = by + rotY + woy,
+        baseRadius = baseR,
+        radiusOffset = rOff,
+        radius = effR,
+        localOffsetX = lox,
+        localOffsetY = loy,
+        worldOffsetX = wox,
+        worldOffsetY = woy,
+        vx = (key == "start") and (seg.vx * 0.5) or seg.vx,
+        vy = (key == "start") and (seg.vy * 0.5) or seg.vy
+    }
+end
+
 function Limb.new(opts)
     opts = opts or {}
 
@@ -119,6 +228,26 @@ function Limb.new(opts)
         local tex = def.textures or {}
         local prefix = self.id .. "_seg" .. tostring(idx)
 
+        local limbHbDefaults = opts.endHitboxes or opts.endHitboxConfig or nil
+        local limbSegDefaults = limbHbDefaults and (limbHbDefaults[idx] or limbHbDefaults[def.id]) or nil
+        local flatSegFallback = {
+            localOffsetX = def.hitboxLocalOffsetX or 0,
+            localOffsetY = def.hitboxLocalOffsetY or 0,
+            worldOffsetX = def.hitboxWorldOffsetX or 0,
+            worldOffsetY = def.hitboxWorldOffsetY or 0,
+            radiusOffset = def.hitboxRadiusOffset or 0,
+            baseRadius = def.hitboxBaseRadius
+        }
+        local rawEndMap = def.endHitboxes or limbSegDefaults or {}
+        local rawStartHb = def.startHitbox or def.baseHitbox
+            or rawEndMap.start or rawEndMap.base or rawEndMap.begin or rawEndMap.origin or rawEndMap.a
+            or (limbHbDefaults and (limbHbDefaults.start or limbHbDefaults.base))
+        local rawEndHb = def.endHitbox or def.tipHitbox or def.pivotHitbox
+            or rawEndMap["end"] or rawEndMap.tip or rawEndMap.pivot or rawEndMap.final or rawEndMap.b
+            or (limbHbDefaults and (limbHbDefaults["end"] or limbHbDefaults.tip))
+        local startHbCfg = makeEndHitboxConfig(rawStartHb, flatSegFallback)
+        local endHbCfg = makeEndHitboxConfig(rawEndHb, flatSegFallback)
+
         self.segments[#self.segments + 1] = {
             id = def.id or ("seg_" .. tostring(idx)),
             length = math.max(16, def.length or 90),
@@ -144,6 +273,12 @@ function Limb.new(opts)
             pivotOffsetX = def.pivotOffsetX or 0,
             pivotOffsetY = def.pivotOffsetY or 0,
             localOffset = (def.localOffset ~= false),
+            endHitboxes = {
+                start = startHbCfg,
+                ["end"] = endHbCfg
+            },
+            startHitbox = startHbCfg,
+            endHitbox = endHbCfg,
             jointInX = self.baseX,
             jointInY = self.baseY,
             x0 = self.baseX,
@@ -291,6 +426,67 @@ function Limb:getSegmentOffset(segIdx)
     return seg.offsetX or 0, seg.offsetY or 0, (seg.localOffset ~= false), seg.pivotOffsetX or 0, seg.pivotOffsetY or 0
 end
 
+function Limb:setEndHitboxConfig(segIdx, endName, cfg)
+    local seg = self.segments[segIdx or 1]
+    if not seg then
+        return self
+    end
+    if type(endName) == "table" and cfg == nil then
+        for k, subCfg in pairs(endName) do
+            local key = normalizeEndKey(k)
+            if key == "start" or key == "end" then
+                applyEndHitboxPatch(seg.endHitboxes[key], subCfg)
+            elseif key == "both" then
+                applyEndHitboxPatch(seg.endHitboxes.start, subCfg)
+                applyEndHitboxPatch(seg.endHitboxes["end"], subCfg)
+            end
+        end
+        return self
+    end
+
+    local key = normalizeEndKey(endName or "both")
+    if key == "both" then
+        applyEndHitboxPatch(seg.endHitboxes.start, cfg)
+        applyEndHitboxPatch(seg.endHitboxes["end"], cfg)
+    elseif key == "start" or key == "end" then
+        applyEndHitboxPatch(seg.endHitboxes[key], cfg)
+    end
+    return self
+end
+
+function Limb:getEndHitboxConfig(segIdx, endName)
+    local seg = self.segments[segIdx or 1]
+    if not seg then
+        return nil
+    end
+    if endName == nil then
+        return seg.endHitboxes
+    end
+    local key = normalizeEndKey(endName)
+    if key == "start" or key == "end" then
+        return seg.endHitboxes[key]
+    end
+    return nil
+end
+
+function Limb:getEndHitbox(segIdx, endName)
+    local idx = segIdx or 1
+    local seg = self.segments[idx]
+    if not seg then
+        return nil
+    end
+    return resolveEndHitbox(self, seg, idx, endName or "start")
+end
+
+function Limb:getEndHitboxes()
+    local list = {}
+    for idx, seg in ipairs(self.segments) do
+        list[#list + 1] = resolveEndHitbox(self, seg, idx, "start")
+        list[#list + 1] = resolveEndHitbox(self, seg, idx, "end")
+    end
+    return list
+end
+
 function Limb:setMultiTextureEnabled(enabled)
     self.multiTextureEnabled = (enabled == true)
     return self
@@ -407,24 +603,33 @@ function Limb:getSegmentState(segIdx)
         shaderAy = seg.shaderAy,
         shaderBx = seg.shaderBx,
         shaderBy = seg.shaderBy,
-        shaderSmear = seg.shaderSmear
+        shaderSmear = seg.shaderSmear,
+        startHitbox = resolveEndHitbox(self, seg, segIdx or 1, "start"),
+        endHitbox = resolveEndHitbox(self, seg, segIdx or 1, "end")
     }
 end
 
 function Limb:getCollisionCapsules()
     local list = {}
-    for _, seg in ipairs(self.segments) do
+    for idx, seg in ipairs(self.segments) do
         local rA = seg.baseWidth * 0.5 * seg.sideAScale
         local rB = seg.baseWidth * 0.5 * seg.sideBScale
+        local startHb = resolveEndHitbox(self, seg, idx, "start")
+        local endHb = resolveEndHitbox(self, seg, idx, "end")
         list[#list + 1] = {
             id = self.id .. "_" .. seg.id,
-            x1 = seg.x0,
-            y1 = seg.y0,
-            x2 = seg.x1,
-            y2 = seg.y1,
+            x1 = startHb.x,
+            y1 = startHb.y,
+            x2 = endHb.x,
+            y2 = endHb.y,
+            radius1 = startHb.radius,
+            radius2 = endHb.radius,
             radiusA = rA,
             radiusB = rB,
-            radius = (rA + rB) * 0.5,
+            radius = (startHb.radius + endHb.radius) * 0.5,
+            baseRadius = resolveSegmentBaseRadius(seg),
+            startHitbox = startHb,
+            endHitbox = endHb,
             vx = seg.vx,
             vy = seg.vy
         }
@@ -435,39 +640,55 @@ end
 function Limb:getCollisionNodes()
     local nodes = {}
     for idx, seg in ipairs(self.segments) do
-        local rMid = seg.baseWidth * 0.25 * (seg.sideAScale + seg.sideBScale)
+        local startHb = resolveEndHitbox(self, seg, idx, "start")
+        local endHb = resolveEndHitbox(self, seg, idx, "end")
+        local midR = (startHb.radius + endHb.radius) * 0.5
         nodes[#nodes + 1] = {
             id = self.id .. "_pivot_" .. tostring(idx),
-            x = seg.x0,
-            y = seg.y0,
-            vx = seg.vx * 0.5,
-            vy = seg.vy * 0.5,
-            radius = rMid * 0.85,
+            x = startHb.x,
+            y = startHb.y,
+            vx = startHb.vx,
+            vy = startHb.vy,
+            radius = startHb.radius,
             snagFriction = 0.65,
             pinCloth = false,
             source = "limb_pivot"
         }
         nodes[#nodes + 1] = {
             id = self.id .. "_mid_" .. tostring(idx),
-            x = (seg.x0 + seg.x1) * 0.5,
-            y = (seg.y0 + seg.y1) * 0.5,
+            x = (startHb.x + endHb.x) * 0.5,
+            y = (startHb.y + endHb.y) * 0.5,
             vx = seg.vx,
             vy = seg.vy,
-            radius = rMid,
+            radius = midR,
             snagFriction = 0.45,
             pinCloth = false,
             source = "limb_segment"
         }
+        if idx < #self.segments then
+            nodes[#nodes + 1] = {
+                id = self.id .. "_end_" .. tostring(idx),
+                x = endHb.x,
+                y = endHb.y,
+                vx = endHb.vx,
+                vy = endHb.vy,
+                radius = endHb.radius,
+                snagFriction = 0.55,
+                pinCloth = false,
+                source = "limb_end"
+            }
+        end
     end
     local last = self.segments[#self.segments]
     if last then
+        local tipHb = resolveEndHitbox(self, last, #self.segments, "end")
         nodes[#nodes + 1] = {
             id = self.id .. "_tip",
-            x = last.x1,
-            y = last.y1,
-            vx = last.vx,
-            vy = last.vy,
-            radius = last.baseWidth * 0.42,
+            x = tipHb.x,
+            y = tipHb.y,
+            vx = tipHb.vx,
+            vy = tipHb.vy,
+            radius = tipHb.radius,
             snagFriction = 0.55,
             pinCloth = false,
             source = "limb_tip"
@@ -483,21 +704,26 @@ function Limb:resolveClothPoint(px, py, pointRadius)
     local hitId = nil
 
     for _, cap in ipairs(self:getCollisionCapsules()) do
-        local cx, cy = closestPointOnSegment(rx, ry, cap.x1, cap.y1, cap.x2, cap.y2)
-        local minDist = cap.radius + pr
-        local dx = rx - cx
-        local dy = ry - cy
-        local distSq = dx * dx + dy * dy
-        if distSq < minDist * minDist then
-            local dist = math.sqrt(distSq)
-            local nx, ny = 0, -1
-            if dist > 1e-5 then
-                nx, ny = dx / dist, dy / dist
+        local cx, cy, t = closestPointOnSegment(rx, ry, cap.x1, cap.y1, cap.x2, cap.y2)
+        local r1 = cap.radius1 or cap.radius or 0
+        local r2 = cap.radius2 or cap.radius or 0
+        local capR = r1 + (r2 - r1) * t
+        if capR > 1e-4 then
+            local minDist = capR + pr
+            local dx = rx - cx
+            local dy = ry - cy
+            local distSq = dx * dx + dy * dy
+            if distSq < minDist * minDist then
+                local dist = math.sqrt(distSq)
+                local nx, ny = 0, -1
+                if dist > 1e-5 then
+                    nx, ny = dx / dist, dy / dist
+                end
+                rx = cx + nx * minDist
+                ry = cy + ny * minDist
+                collided = true
+                hitId = cap.id
             end
-            rx = cx + nx * minDist
-            ry = cy + ny * minDist
-            collided = true
-            hitId = cap.id
         end
     end
 
@@ -699,10 +925,50 @@ function Limb:draw(debugMode)
 
     if debugMode then
         for _, cap in ipairs(self:getCollisionCapsules()) do
-            love.graphics.setColor(0.95, 0.80, 0.34, 0.45)
-            love.graphics.setLineWidth(1.2)
-            love.graphics.circle("line", cap.x1, cap.y1, cap.radius)
-            love.graphics.circle("line", cap.x2, cap.y2, cap.radius)
+            local r1 = cap.radius1 or cap.radius or 0
+            local r2 = cap.radius2 or cap.radius or 0
+
+            love.graphics.setColor(0.95, 0.80, 0.34, 0.62)
+            love.graphics.setLineWidth(1.4)
+            if r1 > 0 then
+                love.graphics.circle("line", cap.x1, cap.y1, r1)
+            else
+                love.graphics.line(cap.x1 - 4, cap.y1 - 4, cap.x1 + 4, cap.y1 + 4)
+                love.graphics.line(cap.x1 - 4, cap.y1 + 4, cap.x1 + 4, cap.y1 - 4)
+            end
+            if r2 > 0 then
+                love.graphics.circle("line", cap.x2, cap.y2, r2)
+            else
+                love.graphics.line(cap.x2 - 4, cap.y2 - 4, cap.x2 + 4, cap.y2 + 4)
+                love.graphics.line(cap.x2 - 4, cap.y2 + 4, cap.x2 + 4, cap.y2 - 4)
+            end
+
+            -- Visual capsule edges connecting endpoint radii
+            local cdx, cdy = cap.x2 - cap.x1, cap.y2 - cap.y1
+            local clen = math.sqrt(cdx * cdx + cdy * cdy)
+            if clen > 1e-4 and (r1 > 0 or r2 > 0) then
+                local cnx, cny = -cdy / clen, cdx / clen
+                love.graphics.setColor(0.95, 0.80, 0.34, 0.28)
+                love.graphics.setLineWidth(1.1)
+                love.graphics.line(cap.x1 + cnx * r1, cap.y1 + cny * r1, cap.x2 + cnx * r2, cap.y2 + cny * r2)
+                love.graphics.line(cap.x1 - cnx * r1, cap.y1 - cny * r1, cap.x2 - cnx * r2, cap.y2 - cny * r2)
+            end
+
+            -- Endpoint hitbox offset indicators from segment base/tip
+            local sh = cap.startHitbox
+            if sh and ((sh.x - sh.baseX) ^ 2 + (sh.y - sh.baseY) ^ 2 > 0.25) then
+                love.graphics.setColor(0.36, 0.94, 0.96, 0.85)
+                love.graphics.setLineWidth(1.3)
+                love.graphics.line(sh.baseX, sh.baseY, sh.x, sh.y)
+                love.graphics.circle("fill", sh.x, sh.y, 2.8)
+            end
+            local eh = cap.endHitbox
+            if eh and ((eh.x - eh.baseX) ^ 2 + (eh.y - eh.baseY) ^ 2 > 0.25) then
+                love.graphics.setColor(0.98, 0.68, 0.32, 0.85)
+                love.graphics.setLineWidth(1.3)
+                love.graphics.line(eh.baseX, eh.baseY, eh.x, eh.y)
+                love.graphics.circle("fill", eh.x, eh.y, 2.8)
+            end
         end
 
         for idx, seg in ipairs(self.segments) do

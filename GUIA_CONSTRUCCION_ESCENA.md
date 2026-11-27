@@ -426,23 +426,30 @@ local limb = Limb.new({
             baseWidth = 30,
             sideAScale = 1.15,
             sideBScale = 0.88,
-            massK = 165, massDamping = 7.8, maxMassOffset = 18
+            massK = 165, massDamping = 7.8, maxMassOffset = 18,
+            endHitboxes = {            -- configuración por extremo circular ("start" / "end")
+                start = { localOffsetX = 0, localOffsetY = 0, worldOffsetX = 0, worldOffsetY = 0, radiusOffset = 0 },
+                ["end"] = { localOffsetX = 0, localOffsetY = 4, worldOffsetX = 0, worldOffsetY = 0, radiusOffset = 6 }
+            }
         }
     }
 })
 ```
 
-### Offsets por segmento y API de control en vivo de extremidades
+### Offsets por segmento, hitboxes por extremo y API en vivo
 
 | Variable de segmento | Por defecto | Qué hace |
 | --- | --- | --- |
 | `offsetX`, `offsetY` | `0`, `0` | Desplaza el punto inicial del segmento (`x0, y0`) respecto a la articulación entrante (`jointInX, jointInY`) sin alterar el ángulo del pivote. Se propaga automáticamente a la punta (`x1, y1`), los segmentos hijos, las cápsulas de colisión con telas, las masas blandas laterales, el *smear* y el shader. |
 | `pivotOffsetX`, `pivotOffsetY` | `0`, `0` | Desplaza el pivote de salida (`endPivotX, endPivotY`) desde la punta del segmento hacia el siguiente segmento de la cadena, ideal para calibrar encajes de hombros, codos, caderas o rodillas. |
 | `localOffset` | `true` | Si es `true`, `offsetX/Y` y `pivotOffsetX/Y` se expresan en el marco local rotado con el hueso padre/segmento; si es `false`, se aplican en coordenadas absolutas de mundo XY. |
+| `endHitboxes` | `{ start = {...}, ["end"] = {...} }` | Configura por cada extremo circular (`start`/`base` y `end`/`tip`) los offsets locales rotados con el hueso (`localOffsetX`, `localOffsetY`), offsets globales en escena (`worldOffsetX`, `worldOffsetY`), desplazamiento de tamaño (`radiusOffset`, limitado para que el radio efectivo `math.max(0, baseRadius + radiusOffset)` nunca sea negativo) y opcionalmente `baseRadius`. |
 | `inertiaCoupling` | `0.42` | Factor de par inercial inducido sobre el resorte angular cuando se mueve el ancla de la extremidad. |
 | `massSensitivity` | `0.14` | Intensidad con la que la velocidad lineal y angular del segmento excita las masas blandas laterales (`sideASpring` / `sideBSpring`). |
 
 Métodos en tiempo real:
+- `limb:setEndHitboxConfig(segIdx, endName, cfg)`: actualiza en caliente `localOffsetX`, `localOffsetY`, `worldOffsetX`, `worldOffsetY`, `radiusOffset` o `baseRadius` en el extremo `"start"`, `"end"` o `"both"` (también acepta tabla `{ start = ..., ["end"] = ... }`).
+- `limb:getEndHitboxConfig(segIdx, endName)` / `limb:getEndHitbox(segIdx, endName)` / `limb:getEndHitboxes()`: lee la configuración editable o la hitbox circular ya resuelta en mundo con su radio efectivo.
 - `limb:setSegmentOffset(segIdx, ox, oy, localOffset)`: actualiza `offsetX`, `offsetY` (y opcionalmente `localOffset`) en caliente y resincroniza la cinemática sin picos falsos de velocidad.
 - `limb:setSegmentPivotOffset(segIdx, pox, poy, localOffset)`: actualiza `pivotOffsetX`, `pivotOffsetY` en caliente propagando el cambio a los segmentos siguientes.
 - `limb:setSegmentLocalOffset(segIdx, isLocal)`: alterna entre modo local (`true`) y mundo (`false`) para un segmento.

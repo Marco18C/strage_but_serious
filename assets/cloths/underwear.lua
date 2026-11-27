@@ -59,7 +59,7 @@ return {
     elasticity = 10.82,
     iterations = 6,
     enableShear = true,
-    breakable = false,
+    breakable = true,
     maxStretchRatio = 2.72,
     snagEnabled = true,
     snagReleaseEffort = 1.15,
