@@ -273,10 +273,23 @@ function Interactions:applyConstraints(dt, hand, entity, extraParts)
         hand:clearConstraint()
     end
 
+    local function canFingersEnter(part, sr)
+        if part.canFingersEnterCavity then
+            return part:canFingersEnterCavity(hand, sr) == true
+        end
+        if fingerCount < (sr.minLockFingers or 1) then
+            return false
+        end
+        if sr.maxLockFingers ~= nil and fingerCount > sr.maxLockFingers then
+            return false
+        end
+        return true
+    end
+
     if self.lockedPart and self.lockedSubRegion then
         local part = self.lockedPart
         local sr = self.lockedSubRegion
-        if (not inContact) or (not part.visible) or fingerCount < (sr.minLockFingers or 1) or (not sr.constrainEntry) then
+        if (not inContact) or (not part.visible) or (not canFingersEnter(part, sr)) or (not sr.constrainEntry) then
             unlock()
         else
             local stillInside, clx, cly, hitDepth, hitWall, dExc, lExc, cushionYield = part:constrainPointInCavity(rawCx, rawCy, sr)
@@ -316,30 +329,31 @@ function Interactions:applyConstraints(dt, hand, entity, extraParts)
 
     if (not self.lockedPart) and inContact then
         for _, part in ipairs(parts) do
-            local minFingersRequired = nil
             local matchedSr = nil
 
             local hit, _, hitSub = part:hitTest(rawCx, rawCy)
             if hit and hitSub and hitSub.role == "cavity" and hitSub.constrainEntry then
-                minFingersRequired = hitSub.minLockFingers or 1
-                if fingerCount >= minFingersRequired then
+                if canFingersEnter(part, hitSub) then
                     if hand.justPressedContact then
-                        matchedSr = hitSub
+                        if part:isWithinCavityEnterMargin(rawCx, rawCy, hitSub) then
+                            matchedSr = hitSub
+                        end
                     elseif self.prevRawContactX ~= nil then
-                        local prevProj, prevLat, _, maxProj, maxLat = part:getCavityLocalCoords(self.prevRawContactX, self.prevRawContactY, hitSub)
-                        if prevProj <= (maxProj + 10) and math.abs(prevLat) <= (maxLat + 14) then
+                        if part:isWithinCavityEnterMargin(self.prevRawContactX, self.prevRawContactY, hitSub) then
                             matchedSr = hitSub
                         end
                     else
-                        matchedSr = hitSub
+                        if part:isWithinCavityEnterMargin(rawCx, rawCy, hitSub) then
+                            matchedSr = hitSub
+                        end
                     end
                 end
             end
 
             if (not matchedSr) and self.prevRawContactX ~= nil then
                 for _, sr in ipairs(part:getSubRegions()) do
-                    if sr.role == "cavity" and sr.constrainEntry and fingerCount >= (sr.minLockFingers or 1) then
-                        if part:segmentCrossesCavityEntry(self.prevRawContactX, self.prevRawContactY, rawCx, rawCy, sr) then
+                    if sr.role == "cavity" and sr.constrainEntry then
+                        if canFingersEnter(part, sr) and part:segmentCrossesCavityEntry(self.prevRawContactX, self.prevRawContactY, rawCx, rawCy, sr) then
                             matchedSr = sr
                             break
                         end
@@ -420,7 +434,14 @@ function Interactions:update(dt, hand, entity, extraParts)
         local nowSubId = isTarget and hitSubId or nil
         local nowSub = isTarget and hitSub or nil
         local nowRole = nowSub and nowSub.role or nil
-        local nowCavity = nowContact and (nowRole == "cavity")
+        local nowCavity = false
+        if nowContact and nowRole == "cavity" then
+            if nowSub.constrainEntry then
+                nowCavity = (self.lockedPart == part and self.lockedSubRegion == nowSub)
+            else
+                nowCavity = (not part.canFingersEnterCavity) or part:canFingersEnterCavity(hand, nowSub)
+            end
+        end
         local nowDepth = (isTarget and nowRole == "cavity") and part:getCavityDepth(cx, cy, nowSub) or 0
 
         if nowContact and not st.inContact then

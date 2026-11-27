@@ -20,28 +20,27 @@ return {
 
     -- Silueta 8x11 simétrica: tirantes/hombros + escote + tronco + dobladillo
     layout = {
-        " C N N N N N N C ", -- Fila 1: hombros exteriores (C) + anclajes de cuello (A)
-        " . N N N N N N . ",
-        " . . N N N N . . ",
-        " . . . C C . . . ",
+        " C N N N N N C ", -- Fila 1: hombros exteriores (C) + anclajes de cuello (A)
+        " . . N N N . . ",
+        " . . . C . . . ",
     },
 
     -- Dimensiones base antes de ajustar al BodyMesh (ajustadas para mantener proporciones)
-    width = 224,
-    height = 105,
+    width = 204,
+    height = 100,
 
     -- Ajustes finos por nodo "(col,row)" en coordenadas base locales:
     -- Mitad izquierda (col 1) en espejo exacto respecto a la mitad derecha (col 8).
     nodeOffsets = {
-        ["3,3"] = { 20, 2 },   ["6,3"] = { -20, 1 }, ["1,1"] = { 20, 3}, ["8,1"] = { -20, 3}
+        ["1,1"] = { 20, 3}, ["7,1"] = { -20, 3}
     },
 
     -- Anclajes iniciales sobre el BodyMesh:
     -- Coloca col 3 y col 7 en shoulder_l / shoulder_r con margen lateral para que las
     -- columnas colisionables (1..3 y 7..9) nazcan fuera del poligono del torso y piezas laterales.
     -- drapeAnchors = {
-    --     { col = 3, row = 1, bodyNodeId = "shoulder_l", offsetX = -36, offsetY = 40, effortMultiplier = 1.0, nx = -0.8, ny = -0.6 },
-    --     { col = 7, row = 1, bodyNodeId = "shoulder_r", offsetX = -36,  offsetY = 40, effortMultiplier = 1.0, nx = 0.8,  ny = -0.6 }
+    --     { col = 3, row = 1, bodyNodeId = "shoulder_l", offsetX = 50, offsetY = 60, effortMultiplier = 1.0, nx = -0.8, ny = -0.6 },
+    --     { col = 7, row = 1, bodyNodeId = "shoulder_r", offsetX = 50, offsetY = 60, effortMultiplier = 1.0, nx = 0.8,  ny = -0.6 }
     -- },
 
     -- Colisiones por defecto (solo colisionan los bordes/lados marcados con C/S)
@@ -55,13 +54,13 @@ return {
     end,
 
     -- Dinamica de tejido resistente (no rompible)
-    damping = 0.95,
-    stiffness = 10.88,
-    elasticity = 0.82,
+    damping = 70.95,
+    stiffness = .98,
+    elasticity = 10.82,
     iterations = 6,
     enableShear = true,
     breakable = false,
-    maxStretchRatio = 1.72,
+    maxStretchRatio = 2.72,
     snagEnabled = true,
     snagReleaseEffort = 1.15,
     snagSlipDistance = 24,

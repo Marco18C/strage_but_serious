@@ -202,6 +202,37 @@ local function createPlaceholderCanvas(key, w, h, opts)
         love.graphics.line(pad, pad + coverH, cx - archRx * 0.92, pad + coverH)
         love.graphics.line(cx + archRx * 0.92, pad + coverH, w - pad, pad + coverH)
         love.graphics.arc("line", "open", cx, archY + archRy * 0.72, archRx * 0.92, math.pi, math.pi * 2)
+    elseif shape == "cavity_closed" then
+        local radius = math.min(20, math.min(w, h) * 0.20)
+        local cx, cy = w * 0.5, h * 0.5 + 2
+        local r = math.min(w * 0.34, h * 0.26)
+        local seamRx = math.max(2.5, r * 0.14)
+        local seamRy = r * 0.78
+
+        love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or 0.96)
+        love.graphics.rectangle("fill", pad, pad, w - pad * 2, h - pad * 2, radius, radius)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.12)
+        love.graphics.rectangle("fill", pad + 5, pad + 5, w - (pad + 5) * 2, (h - pad * 2) * 0.34, math.max(0, radius - 4), math.max(0, radius - 4))
+        love.graphics.setColor(border[1], border[2], border[3], border[4] or 0.95)
+        love.graphics.setLineWidth(2.2)
+        love.graphics.rectangle("line", pad, pad, w - pad * 2, h - pad * 2, radius, radius)
+
+        -- Closed circular housing (matching cavity proportions, sealed with no bottom notch)
+        love.graphics.setColor(0.09, 0.14, 0.21, 0.96)
+        love.graphics.circle("fill", cx, cy, r)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.14)
+        love.graphics.circle("fill", cx, cy - r * 0.10, r * 0.78)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.75)
+        love.graphics.setLineWidth(2.0)
+        love.graphics.circle("line", cx, cy, r)
+
+        -- Vertically closed ellipse seam
+        love.graphics.setColor(0.03, 0.05, 0.09, 0.98)
+        love.graphics.ellipse("fill", cx, cy, seamRx, seamRy)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.85)
+        love.graphics.setLineWidth(1.8)
+        love.graphics.ellipse("line", cx, cy, seamRx, seamRy)
+        love.graphics.line(cx, cy - seamRy, cx, cy + seamRy)
     elseif shape == "limb_segment" then
         local sideA = opts.sideAScale or 1.3
         local sideB = opts.sideBScale or 0.9

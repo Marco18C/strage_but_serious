@@ -62,12 +62,12 @@ return {
     end,
 
     -- Dinamica de tejido resistente (no rompible)
-    damping = 0.95,
+    damping = 70.95,
     stiffness = 10.88,
     elasticity = 0.82,
     iterations = 6,
     enableShear = true,
-    breakable = false,
+    breakable = true,
     maxStretchRatio = 1.72,
     snagEnabled = true,
     snagReleaseEffort = 1.15,

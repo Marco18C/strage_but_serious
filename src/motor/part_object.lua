@@ -4,6 +4,8 @@ local Assets = require("src.assets")
 local PartObject = {}
 PartObject.__index = PartObject
 
+local FINGER_INDEX = { q = 1, w = 2, e = 3, r = 4, t = 5 }
+
 local function clamp(v, lo, hi)
     if v < lo then return lo end
     if v > hi then return hi end
@@ -69,6 +71,10 @@ function PartObject.new(opts)
         frontSpriteOpts = opts.frontSpriteOpts or opts.overlaySpriteOpts or nil,
         frontOffsetX = opts.frontOffsetX or 0,
         frontOffsetY = opts.frontOffsetY or 0,
+        closedSpriteKey = opts.closedSpriteKey or opts.outsideSpriteKey or nil,
+        closedSpriteOpts = opts.closedSpriteOpts or opts.outsideSpriteOpts or nil,
+        closedOffsetX = opts.closedOffsetX or opts.outsideOffsetX or 0,
+        closedOffsetY = opts.closedOffsetY or opts.outsideOffsetY or 0,
         overlayActive = false,
         color = opts.color or { 0.22, 0.30, 0.42, 0.94 },
         borderColor = opts.borderColor or { 0.48, 0.76, 0.98, 0.95 },
@@ -179,6 +185,80 @@ function PartObject:setFrontSprite(key, opts, ox, oy)
         self.frontOffsetY = oy
     end
     return self
+end
+
+function PartObject:setClosedSprite(key, opts, ox, oy)
+    self.closedSpriteKey = key
+    if opts ~= nil then
+        self.closedSpriteOpts = opts
+    end
+    if ox ~= nil then
+        self.closedOffsetX = ox
+    end
+    if oy ~= nil then
+        self.closedOffsetY = oy
+    end
+    return self
+end
+
+function PartObject:findBorderSubRegion(subRegionId)
+    if subRegionId then
+        local sr = self:getSubRegion(subRegionId)
+        if sr then
+            return sr
+        end
+    end
+    for _, sr in ipairs(self.subRegions) do
+        if sr.role == "border" then
+            return sr
+        end
+    end
+    return nil
+end
+
+function PartObject:setBorderClosedTextureEnabled(enabled, subRegionId)
+    local sr = self:findBorderSubRegion(subRegionId)
+    if sr and sr.setClosedTextureEnabled then
+        sr:setClosedTextureEnabled(enabled)
+    elseif sr then
+        sr.closedTextureEnabled = (enabled == true)
+    end
+    return self
+end
+
+function PartObject:toggleBorderClosedTexture(subRegionId)
+    local sr = self:findBorderSubRegion(subRegionId)
+    if not sr then
+        return false
+    end
+    if sr.toggleClosedTexture then
+        return sr:toggleClosedTexture()
+    end
+    sr.closedTextureEnabled = not (sr.closedTextureEnabled == true)
+    return sr.closedTextureEnabled
+end
+
+function PartObject:isBorderClosedTextureEnabled(subRegionId)
+    local sr = self:findBorderSubRegion(subRegionId)
+    if not sr then
+        return false
+    end
+    if sr.isClosedTextureEnabled then
+        return sr:isClosedTextureEnabled()
+    end
+    return sr.closedTextureEnabled == true
+end
+
+function PartObject:isClosedTextureActive()
+    if not self.closedSpriteKey or self.overlayActive then
+        return false
+    end
+    for _, sr in ipairs(self.subRegions) do
+        if sr.role == "border" and sr.closedTextureEnabled then
+            return true
+        end
+    end
+    return false
 end
 
 function PartObject:setOverlayActive(active)
@@ -330,7 +410,10 @@ function PartObject:addSubRegion(def)
         maxDepth = clamp(def.maxDepth or 0.70, 0.12, 1.0),
         wallHalfWidth = def.wallHalfWidth or (rx * 0.76),
         exitMargin = def.exitMargin or 10,
+        enterMargin = (def.role == "cavity") and def.enterMargin or nil,
         minLockFingers = def.minLockFingers or 1,
+        maxLockFingers = def.maxLockFingers,
+        fingerEntryModes = def.fingerEntryModes or def.fingerModes or def.entryFingers or def.allowedFingers or nil,
         blockLateralExit = (def.blockLateralExit ~= false),
         constrainEntry = (def.constrainEntry ~= false),
         softness = (def.softness ~= nil) and math.max(0, def.softness)
@@ -338,6 +421,21 @@ function PartObject:addSubRegion(def)
         color = def.color or nil,
         borderColor = def.borderColor or nil
     }
+    if sr.role == "border" then
+        sr.closedTextureEnabled = (def.closedTextureEnabled == true) or (def.useClosedTexture == true)
+        sr.setClosedTextureEnabled = function(arg1, arg2)
+            local val = (arg1 == sr) and arg2 or arg1
+            sr.closedTextureEnabled = (val == true)
+            return sr
+        end
+        sr.toggleClosedTexture = function()
+            sr.closedTextureEnabled = not sr.closedTextureEnabled
+            return sr.closedTextureEnabled
+        end
+        sr.isClosedTextureEnabled = function()
+            return sr.closedTextureEnabled == true
+        end
+    end
     self.subRegions[#self.subRegions + 1] = sr
     return self
 end
@@ -375,11 +473,21 @@ function PartObject:setCavityLimits(subRegionId, opts)
     if opts.exitMargin ~= nil then
         sr.exitMargin = math.max(0, opts.exitMargin)
     end
+    if opts.enterMargin ~= nil then
+        sr.enterMargin = (opts.enterMargin == false) and nil or opts.enterMargin
+    end
     if opts.entryAxis ~= nil then
         sr.entryAxis = opts.entryAxis
     end
     if opts.minLockFingers ~= nil then
         sr.minLockFingers = math.max(0, opts.minLockFingers)
+    end
+    if opts.maxLockFingers ~= nil then
+        sr.maxLockFingers = (opts.maxLockFingers == false) and nil or math.max(0, opts.maxLockFingers)
+    end
+    local fModes = opts.fingerEntryModes or opts.fingerModes or opts.entryFingers or opts.allowedFingers
+    if fModes ~= nil then
+        sr.fingerEntryModes = (fModes == false) and nil or fModes
     end
     if opts.blockLateralExit ~= nil then
         sr.blockLateralExit = (opts.blockLateralExit == true)
@@ -388,6 +496,27 @@ function PartObject:setCavityLimits(subRegionId, opts)
         sr.constrainEntry = (opts.constrainEntry == true)
     end
     return self
+end
+
+function PartObject:setEnterMargin(margin, subRegionId)
+    local sr = self:findCavitySubRegion(subRegionId)
+    if sr then
+        sr.enterMargin = (margin == false) and nil or margin
+    end
+    return self
+end
+
+function PartObject:getCavityEnterMargin(subRegion)
+    local sr = subRegion
+    if type(subRegion) == "string" then
+        sr = self:getSubRegion(subRegion)
+    elseif subRegion == nil then
+        sr = self:findCavitySubRegion(nil)
+    end
+    if sr and sr.enterMargin ~= nil then
+        return sr.enterMargin
+    end
+    return nil
 end
 
 function PartObject:getCavityLimits(subRegionId)
@@ -399,11 +528,60 @@ function PartObject:getCavityLimits(subRegionId)
         maxDepth = sr.maxDepth,
         wallHalfWidth = sr.wallHalfWidth,
         exitMargin = sr.exitMargin,
+        enterMargin = self:getCavityEnterMargin(sr),
         entryAxis = sr.entryAxis,
         minLockFingers = sr.minLockFingers,
+        maxLockFingers = sr.maxLockFingers,
+        fingerEntryModes = sr.fingerEntryModes,
         blockLateralExit = sr.blockLateralExit,
         constrainEntry = sr.constrainEntry
     }
+end
+
+function PartObject:canFingersEnterCavity(hand, subRegion)
+    if not hand then
+        return false, "no_hand"
+    end
+    local sr = subRegion
+    if type(subRegion) == "string" then
+        sr = self:getSubRegion(subRegion)
+    elseif subRegion == nil then
+        sr = self:findCavitySubRegion(nil)
+    end
+    if not sr then
+        return false, "no_cavity"
+    end
+
+    local activeFingers = hand:getActiveFingers()
+    local count = #activeFingers
+    local minReq = sr.minLockFingers or 1
+    if count < minReq then
+        return false, "min_fingers"
+    end
+    if sr.maxLockFingers ~= nil and count > sr.maxLockFingers then
+        return false, "max_fingers"
+    end
+
+    local modes = sr.fingerEntryModes
+    if type(modes) == "table" then
+        for _, key in ipairs(activeFingers) do
+            local rawMode = modes[key]
+            if rawMode == nil then
+                local idx = FINGER_INDEX[key]
+                if idx then
+                    rawMode = modes[idx]
+                end
+            end
+            local mode = rawMode and string.lower(tostring(rawMode)) or "within"
+            if mode == "none" then
+                return false, "finger_none:" .. tostring(key)
+            elseif mode == "alone" and count > 1 then
+                return false, "finger_alone:" .. tostring(key)
+            end
+        end
+    end
+
+    return true, nil
 end
 
 function PartObject:getSubRegion(id)
@@ -656,6 +834,23 @@ function PartObject:constrainPointInCavity(wx, wy, subRegion)
     return true, clampedWx, clampedWy, hitDepthStop, hitSideWall, depthExcess, latExcess, cushionYield
 end
 
+function PartObject:isWithinCavityEnterMargin(wx, wy, subRegion)
+    local sr = subRegion
+    if type(subRegion) == "string" then
+        sr = self:getSubRegion(subRegion)
+    elseif subRegion == nil then
+        sr = self:findCavitySubRegion(nil)
+    end
+    if not sr then
+        return false
+    end
+
+    local proj, lat, halfLen, maxProj, maxLat = self:getCavityLocalCoords(wx, wy, sr)
+    local em = self:getCavityEnterMargin(sr)
+    local maxStartProj = (em ~= nil) and (-halfLen + em) or (maxProj + 10)
+    return proj <= maxStartProj and math.abs(lat) <= (maxLat + 14)
+end
+
 function PartObject:segmentCrossesCavityEntry(x1, y1, x2, y2, subRegion)
     local sr = subRegion
     if type(subRegion) == "string" then
@@ -674,8 +869,11 @@ function PartObject:segmentCrossesCavityEntry(x1, y1, x2, y2, subRegion)
     local p2 = (lx2 - sr.offsetX) * ax + (ly2 - sr.offsetY) * ay
     local l2 = (lx2 - sr.offsetX) * vx + (ly2 - sr.offsetY) * vy
 
-    -- Must advance inward across the entry opening without starting behind the closed back wall
-    if p2 <= p1 or p1 > (maxProj + 10) or p2 < -halfLen then
+    local em = self:getCavityEnterMargin(sr)
+    local maxStartProj = (em ~= nil) and (-halfLen + em) or (maxProj + 10)
+
+    -- Must advance inward across the entry opening without starting past enterMargin / behind the back wall
+    if p2 <= p1 or p1 > maxStartProj or p2 < -halfLen then
         return false
     end
 
@@ -794,6 +992,28 @@ local function drawFrontTexture(self)
     )
 end
 
+local function drawClosedTexture(self)
+    if not self.closedSpriteKey then
+        return
+    end
+    local drawable = Assets.get(self.closedSpriteKey, self.width, self.height, self.closedSpriteOpts or {
+        shape = "cavity_closed",
+        bgColor = self.color,
+        borderColor = self.borderColor,
+        accentColor = self.accentColor
+    })
+    local dw, dh = drawable:getDimensions()
+    love.graphics.setColor(1, 1, 1, 1)
+    love.graphics.draw(
+        drawable,
+        -self.width * 0.5 + self.closedOffsetX,
+        -self.height * 0.5 + self.closedOffsetY,
+        0,
+        self.width / dw,
+        self.height / dh
+    )
+end
+
 local function drawCavityDebugGuides(sr)
     local ax, ay, vx, vy, halfLen, maxProj, maxLat = getCavityFrame(sr)
     local cx, cy = sr.offsetX, sr.offsetY
@@ -817,6 +1037,16 @@ local function drawCavityDebugGuides(sr)
     love.graphics.setColor(0.32, 0.95, 0.74, 0.85)
     love.graphics.setLineWidth(1.8)
     love.graphics.line(mx - vx * maxLat, my - vy * maxLat, mx + vx * maxLat, my + vy * maxLat)
+
+    -- Enter margin line in Y along entry axis (yellow)
+    local em = sr.enterMargin
+    if em ~= nil then
+        local ex = mx + ax * em
+        local ey = my + ay * em
+        love.graphics.setColor(1.0, 0.94, 0.18, 0.96)
+        love.graphics.setLineWidth(2.0)
+        love.graphics.line(ex - vx * maxLat, ey - vy * maxLat, ex + vx * maxLat, ey + vy * maxLat)
+    end
 end
 
 function PartObject:draw(debugMode, entity)
@@ -852,8 +1082,12 @@ function PartObject:draw(debugMode, entity)
     love.graphics.rotate(self.rotation)
     love.graphics.scale(drawScaleX, drawScaleY)
 
-    -- Draw sprite or procedural body
-    if self.spriteKey then
+    local useClosed = self:isClosedTextureActive()
+
+    -- Draw sprite (closed variation when fingers are outside and border enables it, else normal/back)
+    if useClosed then
+        drawClosedTexture(self)
+    elseif self.spriteKey then
         local drawable = Assets.get(self.spriteKey, self.width, self.height, self.spriteOpts or {
             shape = self.shape,
             bgColor = self.color,
@@ -893,7 +1127,7 @@ function PartObject:draw(debugMode, entity)
     end
 
     -- Draw procedural sub-regions when no spriteKey replaces them
-    if not self.spriteKey then
+    if (not useClosed) and (not self.spriteKey) then
         for _, sr in ipairs(self.subRegions) do
             if sr.role == "border" then
                 drawSubRegion(sr)
@@ -911,8 +1145,8 @@ function PartObject:draw(debugMode, entity)
         end
     end
 
-    -- If dual-textured and hand is NOT inserted, render front texture in normal layer
-    if self.frontSpriteKey and not self.overlayActive then
+    -- If dual-textured and hand is NOT inserted (and closed texture isn't active), render front texture in normal layer
+    if (not useClosed) and self.frontSpriteKey and not self.overlayActive then
         drawFrontTexture(self)
     end
 

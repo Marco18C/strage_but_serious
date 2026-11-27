@@ -55,6 +55,7 @@ Cada visual del motor se solicita por **clave** mediante `Assets.get(key, width,
 | `"face"` | Expresiones del rostro | `mood = "calma" \| "sorpresa" \| "esfuerzo" \| "alivio"` |
 | `"cavity_back"` | Capa trasera de objeto con cavidad | `bgColor`, `borderColor`, `accentColor` |
 | `"cavity_front"` | Tapa superior con recorte inferior en arco | `bgColor`, `borderColor`, `accentColor` |
+| `"cavity_closed"` | Variación cerrada con elipse vertical (solo con dedos fuera) | `bgColor`, `borderColor`, `accentColor` |
 | `"body_mesh"` | Contorno de torso | `bgColor`, `borderColor`, `accentColor` |
 | `"limb_segment"` | Variante normal de segmento de extremidad | `sideTag`, `sideAScale`, `sideBScale` |
 | `"limb_smear"` | Variante *smear* de movimiento rápido | `bgColor`, `borderColor`, `accentColor` |
@@ -85,14 +86,20 @@ local entity = Entity.new({
     breathAmpX = 3.0,  -- oscilación de reposo en X
     breathAmpY = 4.5,  -- oscilación de reposo en Y
     breathSpeed = 1.9,
+    bodyMesh = nil,    -- opcional: vincula un BodyMesh para dibujar su polígono hitbox azul en lugar del rectángulo base
     zIndex = 0
 })
+
+-- También puede vincularse tras construir el BodyMesh:
+entity:setBodyMesh(bodyMesh) -- entity:getBodyMesh() devuelve la malla vinculada
 
 -- defineMeter(nombre, inicial, minVal, maxVal, tasaDecaimientoPorSegundo)
 entity:defineMeter("energia", 0, 0, 100, 3.2)
 entity:defineMeter("resonancia", 0, 0, 100, 2.8)
 entity:setVar("ciclos", 0)
 ```
+
+- **`bodyMesh` (`entity:setBodyMesh(bodyMesh)`):** cuando está vinculado a una instancia de `BodyMesh`, `Entity:drawBody()` renderiza la sombra, el relleno azul, el panel interior y el borde iluminado siguiendo el **contorno poligonal triangulado exacto** de la hitbox corporal (`bodyMesh:getContourPolygon()`) en lugar del cuadrado/rectángulo redondeado por defecto. Si no hay `bodyMesh` (o tiene menos de 3 vértices), vuelve automáticamente al rectángulo redondeado.
 
 ### 3.2 Rostro animado por imágenes
 
@@ -223,7 +230,7 @@ Cualquier propiedad puede modificarse en tiempo de ejecución sin reconstruir la
 
 Para crear un objeto donde la mano puede introducir los dedos quedando **entre** una textura trasera (`backSpriteKey`) y una tapa frontal (`frontSpriteKey`) que pasa por encima al entrar:
 
-1. Configura `backSpriteKey` + `frontSpriteKey` (y opcionalmente `frontSpriteOpts`, `frontOffsetX`, `frontOffsetY`) en `PartObject.new`.
+1. Configura `backSpriteKey` + `frontSpriteKey` (y opcionalmente `frontSpriteOpts`, `frontOffsetX`, `frontOffsetY`, así como `closedSpriteKey` / `closedSpriteOpts` / `closedOffsetX` / `closedOffsetY` para la variación cerrada cuando los dedos están fuera) en `PartObject.new`.
 2. Define una subzona de borde (`role = "border"`) y una subzona de cavidad (`role = "cavity"`) con `part:addSubRegion(def)`:
 
 ```lua
@@ -233,7 +240,8 @@ capsula:addSubRegion({
     shape = "ring",
     offsetX = 0, offsetY = 0,
     innerRx = 62, innerRy = 44,
-    outerRx = 114, outerRy = 78
+    outerRx = 114, outerRy = 78,
+    closedTextureEnabled = true    -- activa la textura cerrada (closedSpriteKey) mientras los dedos están fuera
 })
 
 capsula:addSubRegion({
@@ -246,16 +254,43 @@ capsula:addSubRegion({
     maxDepth = 0.68,               -- tope configurable [0.12 .. 1.0]
     wallHalfWidth = 46,            -- ancho lateral permitido antes de bloquear
     exitMargin = 10,               -- margen inferior por el que la mano puede salir
-    minLockFingers = 1,            -- mínimo de dedos extendidos requeridos para bloquear dentro
+    enterMargin = 40,              -- margen en 'y' (a lo largo de entryAxis) desde la entrada para poder iniciar el ingreso
+    minLockFingers = 1,            -- mínimo de dedos extendidos requeridos para entrar y bloquear dentro
+    maxLockFingers = 2,            -- máximo de dedos extendidos permitidos para entrar y bloquear dentro (nil = sin límite)
+    fingerEntryModes = {           -- aliases: fingerModes | entryFingers | allowedFingers
+        q = "alone",               -- "alone": solo puede entrar este dedo en solitario
+        w = "within",              -- "within": puede entrar solo o acompañado por otros "within" (hasta maxLockFingers)
+        e = "within",
+        r = "within",
+        t = "none"                 -- "none": este dedo no puede entrar nunca (ni solo ni acompañado)
+    },
     blockLateralExit = true,       -- impide salir por los lados mientras hay bloqueo
     constrainEntry = true,         -- activa contención física y anti-tuneleo por la boca
     softness = 0.55                -- cedencia elástica en el fondo/paredes si es > 0
 })
 ```
 
-- Cuando `Interactions:applyConstraints` bloquea la mano dentro de una subzona `cavity`, llama internamente a `part:setOverlayActive(true)`.
+#### Variables clave de acceso, textura cerrada y control de cavidad
+
+| Variable | Dónde se define | Por defecto | Qué hace |
+| --- | --- | --- | --- |
+| `enterMargin` | `addSubRegion` (`cavity`) | `nil` (sin límite extra) | Pertenece a la subregión `"cavity"`. Distancia en píxeles locales desde la boca de entrada (línea verde) a lo largo de `entryAxis` dentro de la cual los dedos pueden **iniciar** el ingreso. Si el contacto comienza más allá de ese margen, el bloqueo no se activa; una vez dentro, los dedos pueden continuar libremente hasta el tope `maxDepth`. En modo debug (`F1`) se dibuja como una **línea horizontal amarilla**. |
+| `closedSpriteKey` | `PartObject.new` | `nil` | Variación de textura (alias `outsideSpriteKey`, acompañada de `closedSpriteOpts`, `closedOffsetX`, `closedOffsetY` o `"cavity_closed"`) que reemplaza al aspecto abierto solo cuando los dedos están **fuera** (`overlayActive == false`) y una subregión `"border"` tiene activa su bandera `closedTextureEnabled`. |
+| `closedTextureEnabled` | `addSubRegion` (`border`) | `false` | Activa o desactiva desde la subregión `"border"` el uso de `closedSpriteKey` cuando no hay dedos dentro (alias `useClosedTexture`). Al crear la subregión `"border"`, se adjuntan en ella las funciones `setClosedTextureEnabled(bool)`, `toggleClosedTexture()` e `isClosedTextureEnabled()`. |
+| `minLockFingers` | `addSubRegion` (`cavity`) | `1` | Cantidad mínima de dedos extendidos requerida para entrar y mantener el bloqueo dentro de la cavidad. |
+| `maxLockFingers` | `addSubRegion` (`cavity`) | `nil` (ilimitado) | Cantidad máxima de dedos extendidos permitidos para entrar y mantener el bloqueo. Si la mano extiende más dedos que `maxLockFingers`, no puede entrar (y si ya estaba dentro, se libera el bloqueo). Pasar `false` en `setCavityLimits` elimina el límite. |
+| `fingerEntryModes` | `addSubRegion` (`cavity`) | `nil` (todos `"within"`) | Tabla que define la regla por dedo usando su clave canónica (`"q"`, `"w"`, `"e"`, `"r"`, `"t"`) o índice (`1..5`). Valores permitidos: `"alone"` (solo puede entrar ese dedo solo; falla si hay >1 dedo extendido), `"within"` (puede entrar solo o junto con otros `"within"` respetando `maxLockFingers`) y `"none"` (nunca puede entrar). Cualquier dedo omitido asume `"within"`. Acepta aliases `fingerModes`, `entryFingers` y `allowedFingers`. |
+
+- Cuando `Interactions:applyConstraints` bloquea la mano dentro de una subzona `cavity`, llama internamente a `part:setOverlayActive(true)`, desactivando automáticamente la textura cerrada mientras haya dedos dentro.
 - Al final del dibujo, `entity:drawForeground(debugMode)` dibuja `part:drawOverlay(...)` por encima de `hand:draw(...)` para las piezas con `overlayActive == true`.
-- Puedes cambiar el tope y paredes en caliente con `capsula:setCavityLimits("interior", { maxDepth = 0.42, wallHalfWidth = 34 })`.
+- **API en caliente para cavidades y textura cerrada:**
+  - En la subregión `"border"`: `border:setClosedTextureEnabled(bool)`, `border:toggleClosedTexture()`, `border:isClosedTextureEnabled()`.
+  - En la pieza (`PartObject`): `capsula:setClosedSprite(key, opts, ox, oy)`, `capsula:setBorderClosedTextureEnabled(bool, subRegionId)`, `capsula:toggleBorderClosedTexture(subRegionId)`, `capsula:isBorderClosedTextureEnabled(subRegionId)` y `capsula:isClosedTextureActive()`.
+  - `capsula:setCavityLimits("interior", { maxDepth = 0.42, wallHalfWidth = 34, enterMargin = 32, minLockFingers = 1, maxLockFingers = 2, fingerEntryModes = { ... } })` (usar `false` en `enterMargin`, `maxLockFingers` o `fingerEntryModes` limpia la restricción).
+  - `capsula:getCavityLimits("interior")`: devuelve tabla con los límites actuales (`maxDepth`, `wallHalfWidth`, `exitMargin`, `enterMargin`, `entryAxis`, `minLockFingers`, `maxLockFingers`, `fingerEntryModes`, `blockLateralExit`, `constrainEntry`).
+  - `capsula:setEnterMargin(margin, subRegionId)` y `capsula:getCavityEnterMargin(subRegion)`.
+  - `capsula:canFingersEnterCavity(hand, subRegion)`: devuelve `(allowed, reason)` evaluando `minLockFingers`, `maxLockFingers` y `fingerEntryModes`.
+  - `capsula:isWithinCavityEnterMargin(wx, wy, subRegion)`: comprueba si un punto en mundo está dentro de la zona de inicio permitida por `enterMargin`.
 
 ---
 
@@ -270,11 +305,44 @@ local bodyMesh = BodyMesh.new({
     width = 244,
     height = 268,
     zIndex = 3,
+    visible = true,
+    drawSprite = true,                       -- false oculta el sprite/placeholder del torso (útil si Entity:drawBody dibuja el polígono azul)
+
+    -- Modos independientes de colisión contra telas
+    useCircleColliders = true,               -- colisión contra el radio circular de cada nodo guía
+    usePolygonNodeColliders = true,          -- colisión contra el polígono cerrado formado por el contorno de nodos
+    contourOrder = nil,                      -- opcional: lista ordenada de IDs de nodos para el polígono de contorno
+
+    -- Física blanda de nodos (resortes e inercia)
+    softPhysicsEnabled = true,               -- activa/congela los resortes blandos de los nodos guía
+    springK = 190,                           -- rigidez global (alias: k)
+    springDamping = 13,                      -- amortiguamiento global (alias: damping)
+    springMass = 0.9,                        -- masa global (alias: mass)
+    maxBounceOffset = 22,                    -- desplazamiento máximo de rebote (alias: maxOffset)
+    inertiaScale = 0.10,                     -- cuánta aceleración de la entidad se transfiere como inercia a los nodos blandos
+    zonePhysics = {                          -- overrides opcionales por ID de nodo o lado ("a", "b", "center")
+        chest_l = { k = 165, damping = 10, maxOffset = 26 },
+        chest_r = { k = 165, damping = 10, maxOffset = 26 }
+    },
+
+    -- Textura y shader GLSL de deformación visual
     spriteKey = "body_mesh_base",
     shader = BodyMesh.getSoftDeformShader(), -- opcional (se compila y cachea una vez)
-    shaderEnabled = true
+    shaderEnabled = true,
+    deformEnabled = true,                    -- habilita deformación UV por shader (en conjunto con shaderEnabled)
+    deformAmplitude = 1.0,                   -- intensidad de desplazamiento lateral en el shader
+    bulgeAmplitude = 1.0,                    -- intensidad de abombamiento en el shader
+    maxUvDeform = 0.25                       -- límite de desplazamiento UV [0.02 .. 0.45]
 })
 ```
+
+### Variables y API en caliente de `BodyMesh`
+
+- **Colisionadores independientes:** `useCircleColliders` y `usePolygonNodeColliders` permiten alternar entre círculos individuales por nodo, polígono cerrado de contorno o ambos simultáneamente. En caliente: `setUseCircleColliders(bool)`, `getUseCircleColliders()`, `setUsePolygonNodeColliders(bool)`, `getUsePolygonNodeColliders()` y `setColliderModes(useCircles, usePolygon)`.
+- **Dibujo sin doble capa (`drawSprite`):** cuando `entity:setBodyMesh(bodyMesh)` está activo y no existe un PNG `body_mesh_base.png` en disco, configurar `drawSprite = Assets.hasTexture("body_mesh_base")` evita superponer el placeholder de `BodyMesh` encima del polígono azul dibujado por `Entity:drawBody()`.
+- **Física blanda y shader en caliente:**
+  - `bodyMesh:setSoftPhysicsConfig(opts, filter)`: ajusta `enabled`/`softPhysicsEnabled`, `k`/`stiffness`, `damping`, `mass`, `maxOffset`/`maxBounceOffset`, `inertiaScale` o `soft` globalmente o filtrando por ID de nodo / lado (`"a"`, `"b"`, `"center"`).
+  - `bodyMesh:setTextureDeformation(opts)`: acepta un booleano o tabla `{ enabled, amplitude / deformAmplitude, bulgeAmplitude, maxUvDeform }` para ajustar la deformación visual en tiempo real.
 
 ### Nodos guía por defecto (`DEFAULT_NODES`)
 
@@ -324,10 +392,17 @@ local limb = Limb.new({
             minAngle = -1.25,     -- relativo a restAngle en el segmento 1
             maxAngle = 1.25,
             k = 128, damping = 9.5,
+            inertiaCoupling = 0.42,    -- acoplamiento inercial desde el movimiento de la entidad
+            offsetX = 0,               -- desplazamiento de la base del segmento respecto a su articulación entrante
+            offsetY = 0,
+            pivotOffsetX = 0,          -- desplazamiento del pivote de salida hacia el siguiente segmento
+            pivotOffsetY = 0,
+            localOffset = true,        -- true = offsets rotan con el marco local del hueso; false = píxeles en mundo XY
             baseWidth = 42,
             sideAScale = 1.52,    -- asimetría lado A (ej. volumen mayor)
             sideBScale = 0.80,    -- asimetría lado B
             massK = 140, massDamping = 7.0, maxMassOffset = 22,
+            massSensitivity = 0.14,    -- sensibilidad de las masas laterales a la velocidad del segmento
             textures = {          -- claves opcionales para PNGs en assets/sprites/
                 single = "arm_single",
                 front  = "arm_front",
@@ -343,6 +418,11 @@ local limb = Limb.new({
             minAngle = -1.45,
             maxAngle = 1.45,
             k = 152, damping = 10.2,
+            offsetX = 4,               -- ejemplo de ajuste fino de encaje en codo/rodilla
+            offsetY = -3,
+            pivotOffsetX = 0,
+            pivotOffsetY = 0,
+            localOffset = true,
             baseWidth = 30,
             sideAScale = 1.15,
             sideBScale = 0.88,
@@ -352,8 +432,21 @@ local limb = Limb.new({
 })
 ```
 
-### API de control en vivo de extremidades
+### Offsets por segmento y API de control en vivo de extremidades
 
+| Variable de segmento | Por defecto | Qué hace |
+| --- | --- | --- |
+| `offsetX`, `offsetY` | `0`, `0` | Desplaza el punto inicial del segmento (`x0, y0`) respecto a la articulación entrante (`jointInX, jointInY`) sin alterar el ángulo del pivote. Se propaga automáticamente a la punta (`x1, y1`), los segmentos hijos, las cápsulas de colisión con telas, las masas blandas laterales, el *smear* y el shader. |
+| `pivotOffsetX`, `pivotOffsetY` | `0`, `0` | Desplaza el pivote de salida (`endPivotX, endPivotY`) desde la punta del segmento hacia el siguiente segmento de la cadena, ideal para calibrar encajes de hombros, codos, caderas o rodillas. |
+| `localOffset` | `true` | Si es `true`, `offsetX/Y` y `pivotOffsetX/Y` se expresan en el marco local rotado con el hueso padre/segmento; si es `false`, se aplican en coordenadas absolutas de mundo XY. |
+| `inertiaCoupling` | `0.42` | Factor de par inercial inducido sobre el resorte angular cuando se mueve el ancla de la extremidad. |
+| `massSensitivity` | `0.14` | Intensidad con la que la velocidad lineal y angular del segmento excita las masas blandas laterales (`sideASpring` / `sideBSpring`). |
+
+Métodos en tiempo real:
+- `limb:setSegmentOffset(segIdx, ox, oy, localOffset)`: actualiza `offsetX`, `offsetY` (y opcionalmente `localOffset`) en caliente y resincroniza la cinemática sin picos falsos de velocidad.
+- `limb:setSegmentPivotOffset(segIdx, pox, poy, localOffset)`: actualiza `pivotOffsetX`, `pivotOffsetY` en caliente propagando el cambio a los segmentos siguientes.
+- `limb:setSegmentLocalOffset(segIdx, isLocal)`: alterna entre modo local (`true`) y mundo (`false`) para un segmento.
+- `limb:getSegmentOffset(segIdx)`: devuelve `offsetX, offsetY, localOffset, pivotOffsetX, pivotOffsetY` (y `limb:getSegmentState(segIdx)` incluye además `jointInX/Y` y `endPivotX/Y`).
 - `limb:setMultiTextureEnabled(bool)`: conmuta entre variantes por ángulo (`front`, `angled`, `side`, `smear`) y textura única (`single`).
 - `limb:setSegmentAsymmetry(segIdx, sideAScale, sideBScale)`: ajusta volumen asimétrico en caliente.
 - `limb:setTargetAngle(segIdx, angle)`: cambia el ángulo objetivo del pivote (acotado entre `minAngle` y `maxAngle`).
@@ -386,9 +479,19 @@ local prenda = Cloth.new({
     segmentRadius = 4,         -- radio físico por segmento colisionable
     enableShear = true,        -- enlaces diagonales anti-colapso
 
-    -- Colisión granular al nacer (ver secciones 7.4 y 7.5)
+    -- Plantilla / silueta no rectangular opcional (ver sección 7.3)
+    shape = nil,               -- nombre de plantilla en assets/cloths/<nombre>.lua (también admite shapeDef o layout inline)
+    rowWidths = nil,           -- multiplicadores horizontales por fila (ej. { 0.88, 0.94, 1.08 })
+    nodeOffsets = nil,         -- tabla ["col,row"] = { dx, dy } o función para moldear nodos puntuales
+    customLinks = nil,         -- enlaces extra entre nodos activos
+    disabledLinks = nil,       -- enlaces omitidos por clave ["c1,r1-c2,r2"] = true
+    linkFilter = nil,          -- función opcional (a, b, kind, orientation, cols, rows) -> boolean
+
+    -- Colisión y atoro granular al nacer (ver secciones 7.4 y 7.5)
     defaultNodeCollision = false,
     nodeCollisionMap = { ... },
+    defaultNodeSnaggable = true, -- habilita/deshabilita si los nodos pueden engancharse por defecto
+    nodeSnagMap = nil,           -- mapa o función granular por nodo para permitir/impedir atoros
     defaultSegmentCollision = false,
     segmentCollisionMap = { ... },
 
@@ -785,11 +888,22 @@ hand:getClosedCount()        -- 5 - getExtendedCount()
 hand:getActiveFingers()      -- lista ordenada de dedos extendidos, ej. { "w", "e" }
 ```
 
-### 8.2 Menú inicial `KeybindSetup`
+### 8.2 Menú inicial `KeybindSetup` y guardado persistente
 
-En [main.lua](main.lua), `KeybindSetup.new(...)` bloquea temporalmente la escena en dos fases:
+En [main.lua](main.lua), `KeybindSetup.new(opts)` administra la asignación de controles y bloquea temporalmente la escena en dos fases (a menos que ya existan controles guardados válidos y `autoLoad = true`):
 1. **Fase `"assign"`:** detecta 5 pulsaciones (teclado o ratón, excluyendo `space`, `escape`, `f1`, `f2`, `f11`, `delete`, y permitiendo deshacer con `backspace`).
-2. **Fase `"verify"`:** exige mantener `"space"` y luego activar simultáneamente los 5 botones elegidos en orden `1 -> 2 -> 3 -> 4 -> 5` sin soltar ninguno; al completarse llama `onComplete(bindings)`, conecta los bindings vía `scene:applyKeybindings(bindings)` y muestra el aviso `"configuración realizada"`. Puede reabrirse en cualquier momento con `F2`.
+2. **Fase `"verify"`:** exige mantener `"space"` y luego activar simultáneamente los 5 botones elegidos en orden `1 -> 2 -> 3 -> 4 -> 5` sin soltar ninguno; al completarse llama `onComplete(bindings)`, guarda los controles (si `autoSave` está activo), los conecta vía `scene:applyKeybindings(bindings)` y muestra el aviso `"configuración realizada"`. Puede reabrirse en cualquier momento con `F2`.
+
+| Variable de `KeybindSetup.new` | Por defecto | Qué hace |
+| --- | --- | --- |
+| `saveFile` | `"keybinds.cfg"` | Nombre del archivo dentro del directorio de guardado de LÖVE (`love.filesystem`) donde se persisten los 5 controles verificados. |
+| `savePath` | `nil` | Ruta absoluta opcional en disco (si se indica, tiene prioridad sobre `saveFile` y lee/escribe vía `io.open`). |
+| `autoLoad` | `false` | Si es `true`, al instanciar intenta cargar controles guardados válidos; si los encuentra, omite automáticamente el menú de configuración inicial y marca `loadedFromSave = true`. |
+| `autoSave` | `true` *(si hay `saveFile`/`savePath`)* | Guarda automáticamente los controles al completar la fase `"verify"`. |
+| `startActive` | `true` | Define si el menú arranca abierto cuando no se cargó configuración previa. |
+| `toastDuration` | `2.8` | Duración en segundos del aviso visual `"configuración realizada"`. |
+
+Métodos de persistencia: `saveToFile(filename)`, `loadFromFile(filename)`, `deleteSaveFile(filename)`, `hasSavedBindings()`, `isLoadedFromSave()` y `getSaveFilePath()`.
 
 ---
 
@@ -891,11 +1005,11 @@ La convención recomendada de `zIndex` en la escena mantiene la profundidad visu
 | --- | --- |
 | `0` | Cuerpo base (`Entity:drawBody`) |
 | `3` | Malla corporal (`BodyMesh`) |
-| `8–10` | Piezas de soporte (`placa`, `pendulo`) |
+| `8–9` | Piezas de soporte (`placa`, `pendulo`) |
+| `10` | Cápsula de cavidad (capa base `backSpriteKey`, por debajo de las telas) |
+| `11` | Piezas satélite acopladas |
 | `12` | Extremidades articuladas (`Limb`) |
 | `13–15` | Telas (`Cloth`: superior e inferior) |
-| `14` | Piezas satélite acopladas |
-| `16` | Cápsula de cavidad (capa base `backSpriteKey`) |
 | `22` | Rostro animado (`Entity:drawFace`) |
 | *(post-mano)* | Tapa frontal de cavidad (`entity:drawForeground` cuando `overlayActive == true`) |
 
