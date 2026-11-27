@@ -1,5 +1,6 @@
 local Spring = require("src.motor.spring")
 local Assets = require("src.assets")
+local Wetness = require("src.motor.wetness")
 
 local PartObject = {}
 PartObject.__index = PartObject
@@ -81,6 +82,11 @@ function PartObject.new(opts)
         accentColor = opts.accentColor or { 0.62, 0.88, 1.0, 0.90 },
         dragResponse = opts.dragResponse or 0.25,
         softness = math.max(0, opts.softness or opts.cushion or 0),
+        wettable = (opts.wettable ~= false),
+        wetnessGain = math.max(0, opts.wetnessGain or 1.0),
+        dryRate = math.max(0, opts.dryRate or 0.0),
+        maxWetMarks = math.max(8, opts.maxWetMarks or 96),
+        wetMarks = {},
         pressureActiveThisFrame = false,
         attachMode = opts.attachMode or "free",
         parentPartId = opts.parentPartId or nil,
@@ -297,6 +303,80 @@ end
 
 function PartObject:getWorldPosition()
     return self.spring:getPosition()
+end
+
+function PartObject:setWetnessConfig(opts)
+    if not opts then
+        return self
+    end
+    if opts.wettable ~= nil then
+        self.wettable = (opts.wettable == true)
+    end
+    if opts.wetnessGain ~= nil then
+        self.wetnessGain = math.max(0, opts.wetnessGain)
+    end
+    if opts.dryRate ~= nil then
+        self.dryRate = math.max(0, opts.dryRate)
+    end
+    if opts.maxWetMarks ~= nil then
+        self.maxWetMarks = math.max(8, opts.maxWetMarks)
+    end
+    return self
+end
+
+function PartObject:intersectsCircle(wx, wy, radius)
+    if not self.visible then
+        return false
+    end
+    local lx, ly = self:worldToLocal(wx, wy)
+    local scaleAvg = math.max(0.1, (math.abs(self.scaleX or 1) + math.abs(self.scaleY or 1)) * 0.5)
+    local rLoc = math.max(0, (radius or 0) / scaleAvg)
+    if self.shape == "circle" then
+        return pointInEllipse(lx, ly, 0, 0, self.radius + rLoc, self.radius + rLoc)
+    elseif self.shape == "ellipse" then
+        return pointInEllipse(lx, ly, 0, 0, self.width * 0.5 + rLoc, self.height * 0.5 + rLoc)
+    else
+        return pointInRect(lx, ly, 0, 0, self.width + rLoc * 2, self.height + rLoc * 2)
+    end
+end
+
+function PartObject:addWetMark(wx, wy, radius, color, amount)
+    if not self.visible or self.wettable == false then
+        return nil
+    end
+    local lx, ly = self:worldToLocal(wx, wy)
+    local scaleAvg = math.max(0.1, (math.abs(self.scaleX or 1) + math.abs(self.scaleY or 1)) * 0.5)
+    local localRadius = math.max(2, (radius or 8) / scaleAvg)
+    local mark = Wetness.makeLocalMark(lx, ly, localRadius, color, (amount or 1.0) * (self.wetnessGain or 1.0))
+    if #self.wetMarks >= self.maxWetMarks then
+        table.remove(self.wetMarks, 1)
+    end
+    self.wetMarks[#self.wetMarks + 1] = mark
+    return mark
+end
+
+function PartObject:updateWetness(dt)
+    local dry = self.dryRate or 0
+    if dry <= 0 or (dt or 0) <= 0 or #self.wetMarks == 0 then
+        return
+    end
+    local dec = dry * dt
+    for i = #self.wetMarks, 1, -1 do
+        local m = self.wetMarks[i]
+        m.wetness = (m.wetness or 1.0) - dec
+        if m.wetness <= 0.01 then
+            table.remove(self.wetMarks, i)
+        end
+    end
+end
+
+function PartObject:clearWetMarks()
+    self.wetMarks = {}
+    return self
+end
+
+function PartObject:getWetMarkCount()
+    return #self.wetMarks
 end
 
 function PartObject:getRestPosition()
@@ -1150,6 +1230,48 @@ function PartObject:draw(debugMode, entity)
         drawFrontTexture(self)
     end
 
+    -- Draw liquid marks strictly clipped inside this part's local silhouette
+    if #self.wetMarks > 0 then
+        local maskShader = Wetness.getAlphaMaskShader()
+        local function drawMask()
+            if maskShader then
+                love.graphics.setShader(maskShader)
+            end
+            love.graphics.setColor(1, 1, 1, 1)
+            if useClosed then
+                drawClosedTexture(self)
+            elseif self.spriteKey then
+                local drawable = Assets.get(self.spriteKey, self.width, self.height, self.spriteOpts or {
+                    shape = self.shape,
+                    bgColor = self.color,
+                    borderColor = self.borderColor,
+                    accentColor = self.accentColor
+                })
+                local dw, dh = drawable:getDimensions()
+                love.graphics.draw(drawable, -self.width * 0.5, -self.height * 0.5, 0, self.width / dw, self.height / dh)
+                if self.frontSpriteKey and not self.overlayActive then
+                    drawFrontTexture(self)
+                end
+            else
+                if maskShader then
+                    love.graphics.setShader()
+                end
+                if self.shape == "circle" then
+                    love.graphics.circle("fill", 0, 0, self.radius)
+                elseif self.shape == "ellipse" then
+                    love.graphics.ellipse("fill", 0, 0, self.width * 0.5, self.height * 0.5)
+                else
+                    local rad = (self.shape == "rounded") and math.min(16, math.min(self.width, self.height) * 0.2) or 0
+                    love.graphics.rectangle("fill", -self.width * 0.5, -self.height * 0.5, self.width, self.height, rad, rad)
+                end
+            end
+            if maskShader then
+                love.graphics.setShader()
+            end
+        end
+        Wetness.drawClippedMarks(self.wetMarks, drawMask)
+    end
+
     if debugMode then
         for _, sr in ipairs(self.subRegions) do
             if sr.role == "cavity" then
@@ -1190,6 +1312,19 @@ function PartObject:drawOverlay(debugMode)
     love.graphics.scale(drawScaleX, drawScaleY)
 
     drawFrontTexture(self)
+
+    if #self.wetMarks > 0 then
+        local maskShader = Wetness.getAlphaMaskShader()
+        Wetness.drawClippedMarks(self.wetMarks, function()
+            if maskShader then
+                love.graphics.setShader(maskShader)
+            end
+            drawFrontTexture(self)
+            if maskShader then
+                love.graphics.setShader()
+            end
+        end)
+    end
 
     if debugMode then
         for _, sr in ipairs(self.subRegions) do

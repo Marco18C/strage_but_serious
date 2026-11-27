@@ -105,7 +105,6 @@ local function createPlaceholderCanvas(key, w, h, opts)
     opts = opts or {}
 
     local canvas = love.graphics.newCanvas(w, h)
-    local prevCanvas = love.graphics.getCanvas()
     love.graphics.push("all")
     love.graphics.setCanvas(canvas)
     love.graphics.origin()
@@ -354,7 +353,6 @@ local function createPlaceholderCanvas(key, w, h, opts)
     love.graphics.printf(tostring(key), 10, labelY, w - 20, "center")
 
     love.graphics.pop()
-    love.graphics.setCanvas(prevCanvas)
 
     return canvas
 end

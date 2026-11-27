@@ -1,4 +1,5 @@
 local Assets = require("src.assets")
+local Wetness = require("src.motor.wetness")
 
 local Cloth = {}
 Cloth.__index = Cloth
@@ -1311,6 +1312,13 @@ function Cloth.new(opts)
         borderColor = merged.borderColor or { 0.56, 0.84, 1.0, 0.95 },
         accentColor = merged.accentColor or { 0.45, 0.92, 0.84, 0.92 },
 
+        wetDarkenFactor = clamp((merged.wetDarkenFactor ~= nil) and merged.wetDarkenFactor or 0.48, 0.0, 0.85),
+        wetnessGain = math.max(0, (merged.wetnessGain ~= nil) and merged.wetnessGain or 0.55),
+        dryRate = math.max(0, (merged.dryRate ~= nil) and merged.dryRate or 0.0),
+        wetSpread = math.max(0.5, (merged.wetSpread ~= nil) and merged.wetSpread or 1.35),
+        wetShaderEnabled = (merged.wetShaderEnabled ~= false),
+        wetSaturationBoost = clamp((merged.wetSaturationBoost ~= nil) and merged.wetSaturationBoost or 0.18, 0.0, 0.6),
+
         callbacks = {
             onStretch = merged.onStretch,
             onSlide = merged.onSlide,
@@ -1664,6 +1672,7 @@ function Cloth:buildGrid()
                     baseLocalY = y - self.spawnY,
                     vx = 0,
                     vy = 0,
+                    wetness = 0,
                     inContact = false,
                     isStopped = true,
                     _frameStartX = x,
@@ -1976,6 +1985,210 @@ function Cloth:reset(bodyMesh)
     return self
 end
 
+local function pointInTriangle(px, py, ax, ay, bx, by, cx, cy)
+    local v0x, v0y = cx - ax, cy - ay
+    local v1x, v1y = bx - ax, by - ay
+    local v2x, v2y = px - ax, py - ay
+    local dot00 = v0x * v0x + v0y * v0y
+    local dot01 = v0x * v1x + v0y * v1y
+    local dot02 = v0x * v2x + v0y * v2y
+    local dot11 = v1x * v1x + v1y * v1y
+    local dot12 = v1x * v2x + v1y * v2y
+    local denom = dot00 * dot11 - dot01 * dot01
+    if math.abs(denom) <= 1e-8 then
+        return false
+    end
+    local inv = 1 / denom
+    local u = (dot11 * dot02 - dot01 * dot12) * inv
+    local v = (dot00 * dot12 - dot01 * dot02) * inv
+    return (u >= -0.02) and (v >= -0.02) and (u + v <= 1.02)
+end
+
+local function isQuadIntact(q)
+    return (not q.topLink.broken)
+        and (not q.botLink.broken)
+        and (not q.leftLink.broken)
+        and (not q.rightLink.broken)
+end
+
+local function isTriIntact(tri)
+    return (not tri.e1.broken) and (not tri.e2.broken) and (not tri.e3.broken)
+end
+
+function Cloth:setWetnessConfig(opts)
+    if not opts then
+        return self
+    end
+    if opts.wetDarkenFactor ~= nil then
+        self.wetDarkenFactor = clamp(opts.wetDarkenFactor, 0.0, 0.85)
+    end
+    if opts.wetnessGain ~= nil then
+        self.wetnessGain = math.max(0, opts.wetnessGain)
+    end
+    if opts.dryRate ~= nil then
+        self.dryRate = math.max(0, opts.dryRate)
+    end
+    if opts.wetSpread ~= nil then
+        self.wetSpread = math.max(0.5, opts.wetSpread)
+    end
+    if opts.wetShaderEnabled ~= nil then
+        self.wetShaderEnabled = (opts.wetShaderEnabled == true)
+    end
+    if opts.wetSaturationBoost ~= nil then
+        self.wetSaturationBoost = clamp(opts.wetSaturationBoost, 0.0, 0.6)
+    end
+    return self
+end
+
+function Cloth:getWetnessConfig()
+    return {
+        wetDarkenFactor = self.wetDarkenFactor,
+        wetnessGain = self.wetnessGain,
+        dryRate = self.dryRate,
+        wetSpread = self.wetSpread,
+        wetShaderEnabled = self.wetShaderEnabled,
+        wetSaturationBoost = self.wetSaturationBoost
+    }
+end
+
+function Cloth:hitTestPoint(wx, wy, pad)
+    for _, q in ipairs(self.quadLinks) do
+        if isQuadIntact(q) then
+            local tl, tr, br, bl = q.tl, q.tr, q.br, q.bl
+            if pointInTriangle(wx, wy, tl.x, tl.y, tr.x, tr.y, br.x, br.y)
+                or pointInTriangle(wx, wy, tl.x, tl.y, br.x, br.y, bl.x, bl.y) then
+                return true
+            end
+        end
+    end
+    for _, tri in ipairs(self.triLinks) do
+        if isTriIntact(tri) then
+            if pointInTriangle(wx, wy, tri.a.x, tri.a.y, tri.b.x, tri.b.y, tri.c.x, tri.c.y) then
+                return true
+            end
+        end
+    end
+    local r = (pad or 0) + self.nodeRadius
+    local rSq = r * r
+    for _, n in ipairs(self.nodes) do
+        if (n.x - wx) ^ 2 + (n.y - wy) ^ 2 <= rSq then
+            return true
+        end
+    end
+    return false
+end
+
+function Cloth:applyWetness(wx, wy, radius, amount)
+    local gain = math.max(0, self.wetnessGain or 0.55) * (amount or 1.0)
+    if gain <= 0 then
+        return 0, 0
+    end
+    local effR = math.max(radius or 14, 14) * (self.wetSpread or 1.35)
+    local effRSq = effR * effR
+    local affected = 0
+    local maxAdded = 0
+
+    for _, n in ipairs(self.nodes) do
+        local dx = n.x - wx
+        local dy = n.y - wy
+        local dSq = dx * dx + dy * dy
+        if dSq <= effRSq then
+            local dist = math.sqrt(dSq)
+            local falloff = (1 - dist / effR) ^ 0.85
+            local add = gain * falloff
+            local prev = n.wetness or 0
+            local nextW = clamp(prev + add, 0, 1)
+            if nextW > prev then
+                n.wetness = nextW
+                affected = affected + 1
+                if (nextW - prev) > maxAdded then
+                    maxAdded = nextW - prev
+                end
+            end
+        end
+    end
+
+    -- Fallback: if impact lands inside a large quad/triangle without reaching its corners, wet cell corners slightly
+    if affected == 0 then
+        local cellNodes = nil
+        for _, q in ipairs(self.quadLinks) do
+            if isQuadIntact(q) then
+                local tl, tr, br, bl = q.tl, q.tr, q.br, q.bl
+                if pointInTriangle(wx, wy, tl.x, tl.y, tr.x, tr.y, br.x, br.y)
+                    or pointInTriangle(wx, wy, tl.x, tl.y, br.x, br.y, bl.x, bl.y) then
+                    cellNodes = { tl, tr, br, bl }
+                    break
+                end
+            end
+        end
+        if not cellNodes then
+            for _, tri in ipairs(self.triLinks) do
+                if isTriIntact(tri) and pointInTriangle(wx, wy, tri.a.x, tri.a.y, tri.b.x, tri.b.y, tri.c.x, tri.c.y) then
+                    cellNodes = { tri.a, tri.b, tri.c }
+                    break
+                end
+            end
+        end
+        if cellNodes then
+            local fallbackAdd = gain * 0.45
+            for _, n in ipairs(cellNodes) do
+                local prev = n.wetness or 0
+                local nextW = clamp(prev + fallbackAdd, 0, 1)
+                if nextW > prev then
+                    n.wetness = nextW
+                    affected = affected + 1
+                    if (nextW - prev) > maxAdded then
+                        maxAdded = nextW - prev
+                    end
+                end
+            end
+        end
+    end
+
+    return affected, maxAdded
+end
+
+function Cloth:updateWetness(dt)
+    local dry = self.dryRate or 0
+    if dry <= 0 or (dt or 0) <= 0 then
+        return
+    end
+    local dec = dry * dt
+    for _, n in ipairs(self.nodes) do
+        if (n.wetness or 0) > 0 then
+            n.wetness = math.max(0, n.wetness - dec)
+        end
+    end
+end
+
+function Cloth:clearWetness()
+    for _, n in ipairs(self.nodes) do
+        n.wetness = 0
+    end
+    return self
+end
+
+function Cloth:getAverageWetness()
+    if #self.nodes == 0 then
+        return 0
+    end
+    local sum = 0
+    for _, n in ipairs(self.nodes) do
+        sum = sum + (n.wetness or 0)
+    end
+    return sum / #self.nodes
+end
+
+function Cloth:getMaxWetness()
+    local mx = 0
+    for _, n in ipairs(self.nodes) do
+        if (n.wetness or 0) > mx then
+            mx = n.wetness
+        end
+    end
+    return mx
+end
+
 function Cloth:fireCallback(name, payload)
     local fn = self.callbacks[name]
     if fn then
@@ -2225,7 +2438,9 @@ function Cloth:getStats()
         atRest = (self.atRest == true),
         airDrag = self.airDrag,
         surfaceFriction = self.surfaceFriction,
-        stopThreshold = self:resolveStopThreshold()
+        stopThreshold = self:resolveStopThreshold(),
+        avgWetness = self:getAverageWetness(),
+        maxWetness = self:getMaxWetness()
     }
 end
 
@@ -3272,10 +3487,21 @@ function Cloth.updateAll(cloths, dt, ctx)
     end
 end
 
-function Cloth:ensureMesh(drawable)
+function Cloth:ensureMesh(drawable, useWetShader)
     local verts = {}
     local col = self.color
     local a = col[4] or 0.92
+    local darkFactor = self.wetDarkenFactor or 0.48
+
+    local function pushVert(n)
+        local w = clamp(n.wetness or 0, 0, 1)
+        if useWetShader then
+            verts[#verts + 1] = { n.x, n.y, n.u, n.v, w, 1, 1, a }
+        else
+            local shade = clamp(1.0 - w * darkFactor, 0.12, 1.0)
+            verts[#verts + 1] = { n.x, n.y, n.u, n.v, shade, shade, shade, a }
+        end
+    end
 
     for _, q in ipairs(self.quadLinks) do
         local intact = (not q.topLink.broken)
@@ -3284,12 +3510,12 @@ function Cloth:ensureMesh(drawable)
             and (not q.rightLink.broken)
         if intact then
             local tl, tr, bl, br = q.tl, q.tr, q.bl, q.br
-            verts[#verts + 1] = { tl.x, tl.y, tl.u, tl.v, 1, 1, 1, a }
-            verts[#verts + 1] = { tr.x, tr.y, tr.u, tr.v, 1, 1, 1, a }
-            verts[#verts + 1] = { br.x, br.y, br.u, br.v, 1, 1, 1, a }
-            verts[#verts + 1] = { tl.x, tl.y, tl.u, tl.v, 1, 1, 1, a }
-            verts[#verts + 1] = { br.x, br.y, br.u, br.v, 1, 1, 1, a }
-            verts[#verts + 1] = { bl.x, bl.y, bl.u, bl.v, 1, 1, 1, a }
+            pushVert(tl)
+            pushVert(tr)
+            pushVert(br)
+            pushVert(tl)
+            pushVert(br)
+            pushVert(bl)
         end
     end
 
@@ -3298,10 +3524,9 @@ function Cloth:ensureMesh(drawable)
             and (not tri.e2.broken)
             and (not tri.e3.broken)
         if intact then
-            local p1, p2, p3 = tri.a, tri.b, tri.c
-            verts[#verts + 1] = { p1.x, p1.y, p1.u, p1.v, 1, 1, 1, a }
-            verts[#verts + 1] = { p2.x, p2.y, p2.u, p2.v, 1, 1, 1, a }
-            verts[#verts + 1] = { p3.x, p3.y, p3.u, p3.v, 1, 1, 1, a }
+            pushVert(tri.a)
+            pushVert(tri.b)
+            pushVert(tri.c)
         end
     end
 
@@ -3323,6 +3548,8 @@ function Cloth:draw(debugMode)
         return
     end
 
+    local wetShader = (self.wetShaderEnabled ~= false) and Wetness.getClothDarkenShader() or nil
+
     if self.useTexture and self.spriteKey then
         local drawable = Assets.get(self.spriteKey, self.width, self.height, self.spriteOpts or {
             shape = "cloth_fabric",
@@ -3330,28 +3557,43 @@ function Cloth:draw(debugMode)
             borderColor = self.borderColor,
             accentColor = self.accentColor
         })
-        local mesh, count = self:ensureMesh(drawable)
+        local useShaderNow = (wetShader ~= nil)
+        local mesh, count = self:ensureMesh(drawable, useShaderNow)
         if mesh and count >= 3 then
+            if useShaderNow then
+                wetShader:send("uWetDarkenFactor", self.wetDarkenFactor or 0.48)
+                wetShader:send("uWetSaturationBoost", self.wetSaturationBoost or 0.18)
+                love.graphics.setShader(wetShader)
+            end
             love.graphics.setColor(1, 1, 1, 1)
             love.graphics.draw(mesh)
+            if useShaderNow then
+                love.graphics.setShader()
+            end
         end
     else
         local col = self.color
+        local darkFactor = self.wetDarkenFactor or 0.48
         for _, q in ipairs(self.quadLinks) do
             if (not q.topLink.broken) and (not q.botLink.broken) and (not q.leftLink.broken) and (not q.rightLink.broken) then
-                love.graphics.setColor(col[1], col[2], col[3], col[4] or 0.90)
+                local avgW = ((q.tl.wetness or 0) + (q.tr.wetness or 0) + (q.br.wetness or 0) + (q.bl.wetness or 0)) * 0.25
+                local shade = clamp(1.0 - avgW * darkFactor, 0.12, 1.0)
+                love.graphics.setColor(col[1] * shade, col[2] * shade, col[3] * shade, col[4] or 0.90)
                 love.graphics.polygon("fill", q.tl.x, q.tl.y, q.tr.x, q.tr.y, q.br.x, q.br.y, q.bl.x, q.bl.y)
             end
         end
         for _, tri in ipairs(self.triLinks) do
             if (not tri.e1.broken) and (not tri.e2.broken) and (not tri.e3.broken) then
-                love.graphics.setColor(col[1], col[2], col[3], col[4] or 0.90)
+                local avgW = ((tri.a.wetness or 0) + (tri.b.wetness or 0) + (tri.c.wetness or 0)) / 3
+                local shade = clamp(1.0 - avgW * darkFactor, 0.12, 1.0)
+                love.graphics.setColor(col[1] * shade, col[2] * shade, col[3] * shade, col[4] or 0.90)
                 love.graphics.polygon("fill", tri.a.x, tri.a.y, tri.b.x, tri.b.y, tri.c.x, tri.c.y)
             end
         end
     end
 
     love.graphics.setLineWidth(1.3)
+    local linkDark = (self.wetDarkenFactor or 0.48) * 0.85
     for _, link in ipairs(self.links) do
         if (not link.broken) and (link.kind == "struct" or link.kind == "border") then
             local tension = clamp((link.strain - 1.0) / 0.65, 0, 1)
@@ -3363,11 +3605,13 @@ function Cloth:draw(debugMode)
                     love.graphics.setColor(0.36, 0.95, 0.80, 0.85)
                 end
             else
+                local avgW = ((link.a.wetness or 0) + (link.b.wetness or 0)) * 0.5
+                local shade = clamp(1.0 - avgW * linkDark, 0.16, 1.0)
                 local baseAlpha = link.isBorder and (0.52 + tension * 0.42) or (0.28 + tension * 0.50)
                 love.graphics.setColor(
-                    bc[1] + (1 - bc[1]) * tension,
-                    bc[2] * (1 - tension * 0.45),
-                    bc[3] * (1 - tension * 0.55),
+                    (bc[1] + (1 - bc[1]) * tension) * shade,
+                    (bc[2] * (1 - tension * 0.45)) * shade,
+                    (bc[3] * (1 - tension * 0.55)) * shade,
                     (debugMode and not link.collidable) and 0.22 or baseAlpha
                 )
             end

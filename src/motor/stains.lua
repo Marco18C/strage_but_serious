@@ -11,37 +11,44 @@ local function randRange(a, b)
     return a + math.random() * (b - a)
 end
 
-function Stains.new(width, height)
+function Stains.new(width, height, opts)
+    opts = opts or {}
     local w = width or 1280
     local h = height or 720
     local canvas = love.graphics.newCanvas(w, h)
 
-    local prevCanvas = love.graphics.getCanvas()
     love.graphics.push("all")
     love.graphics.setCanvas(canvas)
     love.graphics.clear(0, 0, 0, 0)
     love.graphics.pop()
-    love.graphics.setCanvas(prevCanvas)
 
     return setmetatable({
         width = w,
         height = h,
         canvas = canvas,
         particles = {},
-        totalMarks = 0
+        totalMarks = 0,
+        wetness = opts.wetness or nil
     }, Stains)
+end
+
+function Stains:setWetness(wetness)
+    self.wetness = wetness
+    return self
+end
+
+function Stains:getWetness()
+    return self.wetness
 end
 
 function Stains:clear()
     self.particles = {}
     self.totalMarks = 0
 
-    local prevCanvas = love.graphics.getCanvas()
     love.graphics.push("all")
     love.graphics.setCanvas(self.canvas)
     love.graphics.clear(0, 0, 0, 0)
     love.graphics.pop()
-    love.graphics.setCanvas(prevCanvas)
     return self
 end
 
@@ -54,7 +61,6 @@ function Stains:addMark(x, y, radius, color)
     local col = color or { 0.35, 0.85, 0.98, 0.55 }
     local alpha = col[4] or 0.55
 
-    local prevCanvas = love.graphics.getCanvas()
     love.graphics.push("all")
     love.graphics.setCanvas(self.canvas)
     love.graphics.origin()
@@ -83,7 +89,6 @@ function Stains:addMark(x, y, radius, color)
     love.graphics.circle("fill", x - r * 0.25, y - r * 0.25, math.max(1.5, r * 0.25))
 
     love.graphics.pop()
-    love.graphics.setCanvas(prevCanvas)
 
     self.totalMarks = self.totalMarks + 1
     return self
@@ -134,18 +139,21 @@ function Stains:emitBurst(opts)
             landingY = landingY,
             life = 0,
             maxFlightTime = randRange(maxFlightMin, maxFlightMax),
-            leaveMark = leaveMark
+            leaveMark = leaveMark,
+            wetAmount = opts.wetAmount or 1.0
         }
     end
 
     return self
 end
 
-function Stains:update(dt)
+function Stains:update(dt, targets)
     local clamped = math.min(dt or 0, 0.05)
     if clamped <= 0 then
         return
     end
+
+    local wetSystem = self.wetness or (targets and targets.wetness)
 
     for i = #self.particles, 1, -1 do
         local p = self.particles[i]
@@ -164,12 +172,27 @@ function Stains:update(dt)
             if p.leaveMark and not outOfBounds then
                 local markX = clamp(p.x, 12, self.width - 12)
                 local markY = clamp(hitFloor and p.landingY or p.y, 12, self.height - 12)
-                self:addMark(markX, markY, p.stainRadius, {
+                local markColor = {
                     p.color[1],
                     p.color[2],
                     p.color[3],
                     p.stainAlpha
-                })
+                }
+                local absorbed = false
+                if wetSystem and targets then
+                    local _, _, didAbsorb = wetSystem:applyImpact(
+                        markX,
+                        markY,
+                        p.stainRadius,
+                        markColor,
+                        targets,
+                        p.wetAmount or 1.0
+                    )
+                    absorbed = (didAbsorb == true)
+                end
+                if not absorbed then
+                    self:addMark(markX, markY, p.stainRadius, markColor)
+                end
             end
             table.remove(self.particles, i)
         end

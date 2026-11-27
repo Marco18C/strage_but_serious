@@ -20,7 +20,7 @@ return {
 
     -- Silueta 8x11 simétrica: tirantes/hombros + escote + tronco + dobladillo
     layout = {
-        " C N N N N N C ", -- Fila 1: hombros exteriores (C) + anclajes de cuello (A)
+        " C C N N N C C ", -- Fila 1: hombros exteriores (C) + anclajes de cuello (A)
         " . . N N N . . ",
         " . . . C . . . ",
     },

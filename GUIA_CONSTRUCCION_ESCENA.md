@@ -21,7 +21,7 @@ El motor opera sobre un lienzo lógico fijo de **`1280x720`** píxeles (`VIRTUAL
   - [src/motor/hand.lua](src/motor/hand.lua): controlador de mano (eje Z + 5 dedos articulados con resorte).
   - [src/motor/keybind_setup.lua](src/motor/keybind_setup.lua): menú inicial de asignación + validación simultánea anti-*ghosting*.
   - [src/motor/interactions.lua](src/motor/interactions.lua): evaluador de reglas (`press`, `release`, `move`, `rub`, `insert`, `rub_inside`, `rub_outside`).
-  - [src/motor/stains.lua](src/motor/stains.lua) y [src/motor/subtitles.lua](src/motor/subtitles.lua): partículas parabólicas, marcas persistentes en `Canvas` y cola de subtítulos/pistas.
+  - [src/motor/stains.lua](src/motor/stains.lua), [src/motor/wetness.lua](src/motor/wetness.lua) y [src/motor/subtitles.lua](src/motor/subtitles.lua): partículas parabólicas, marcas persistentes/mojadas diferenciadas por superficie (oscurecimiento por shader en telas, recorte local en partes/extremidades) y cola de subtítulos/pistas.
 
 ### Contrato mínimo de una clase Escena
 
@@ -538,6 +538,13 @@ local prenda = Cloth.new({
     color = { 0.22, 0.42, 0.66, 0.90 },
     borderColor = { 0.56, 0.84, 1.0, 0.95 },
 
+    -- Humedad y oscurecimiento sin manchas opacas encima
+    wetDarkenFactor = 0.48,    -- cuánto oscurece al mojarse [0.0 .. 0.85]
+    wetnessGain = 0.55,        -- ganancia de humedad por impacto de gota
+    dryRate = 0.0,             -- tasa de secado por segundo (0 = permanece mojada)
+    wetSpread = 1.35,          -- radio multiplicador de difusión entre nodos cercanos
+    wetShaderEnabled = true,   -- usa shader de oscurecimiento por vértice/textura
+
     -- Callbacks
     onStretch = function(ev) end,
     onSlide = function(ev) end,
@@ -950,10 +957,11 @@ interactions:register({
 })
 ```
 
-### 9.2 Partículas y marcas persistentes ([src/motor/stains.lua](src/motor/stains.lua))
+### 9.2 Partículas, marcas persistentes y sistema de mojado ([src/motor/stains.lua](src/motor/stains.lua), [src/motor/wetness.lua](src/motor/wetness.lua))
 
-- `stains:emitBurst({ x, y, count, angle, spread, speedMin, speedMax, gravity, radiusMin, radiusMax, color, landingOffsetMin, landingOffsetMax, leaveMark })`: emite gotas/partículas parabólicas que al aterrizar o agotar vuelo dejan mancha permanente en un `Canvas` `1280x720`.
-- `stains:addMark(x, y, radius, color)` dibuja una marca directa y `stains:clear()` limpia el lienzo.
+- `stains:setWetness(wetness)` conecta las partículas con el sistema diferenciado de mojado (`Wetness.new()`): al pasar `targets = { cloths = ..., parts = ..., limbs = ... }` a `stains:update(dt, targets)` (y `wetness:update(dt, targets)`), las gotas que caen sobre una **tela** oscurecen únicamente sus vértices/malla mediante shader (`wetDarkenFactor`, `wetnessGain`, `dryRate`) sin pintar manchas opacas encima; las gotas sobre una **parte** (`PartObject`) o **extremidad** (`Limb`) se registran en coordenadas locales y se recortan con máscara *stencil* a su silueta exacta, acompañando posición, escala y rotación.
+- `stains:emitBurst({ x, y, count, angle, spread, speedMin, speedMax, gravity, radiusMin, radiusMax, color, landingOffsetMin, landingOffsetMax, leaveMark, wetAmount })`: emite gotas/partículas parabólicas que impactan contra objetivos o dejan mancha en el lienzo de fondo.
+- `stains:addMark(x, y, radius, color)`, `stains:clear()` y `wetness:clearAll(targets)` permiten añadir marcas directas o limpiar toda la escena.
 
 ### 9.3 Subtítulos y pistas iniciales ([src/motor/subtitles.lua](src/motor/subtitles.lua))
 

@@ -16,6 +16,7 @@ function love.conf(t)
     t.window.fullscreentype = "desktop"
     t.window.vsync = 1
     t.window.msaa = 4
+    t.window.stencil = true
     t.window.highdpi = false
     t.window.usedpiscale = false
 end

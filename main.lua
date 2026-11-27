@@ -92,6 +92,7 @@ function love.draw()
     end
 
     love.graphics.setShader()
+    love.graphics.setStencilTest()
     if keybindSetup then
         keybindSetup:draw()
     end

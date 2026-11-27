@@ -1,6 +1,7 @@
 local Spring = require("src.motor.spring")
 local Assets = require("src.assets")
 local BodyMesh = require("src.motor.body_mesh")
+local Wetness = require("src.motor.wetness")
 
 local Limb = {}
 Limb.__index = Limb
@@ -181,6 +182,10 @@ function Limb.new(opts)
         color = opts.color or { 0.22, 0.31, 0.44, 0.94 },
         borderColor = opts.borderColor or { 0.50, 0.80, 1.0, 0.96 },
         accentColor = opts.accentColor or { 0.40, 0.94, 0.82, 0.95 },
+        wettable = (opts.wettable ~= false),
+        wetnessGain = math.max(0, opts.wetnessGain or 1.0),
+        dryRate = math.max(0, opts.dryRate or 0.0),
+        maxWetMarks = math.max(8, opts.maxWetMarks or 64),
         time = 0,
         segments = {}
     }, Limb)
@@ -329,7 +334,8 @@ function Limb.new(opts)
             shaderAy = 0,
             shaderBx = 0,
             shaderBy = 0,
-            shaderSmear = 0
+            shaderSmear = 0,
+            wetMarks = {}
         }
     end
 
@@ -730,6 +736,98 @@ function Limb:resolveClothPoint(px, py, pointRadius)
     return rx, ry, collided, hitId
 end
 
+local function worldToSegmentLocal(seg, wx, wy)
+    local dx = wx - seg.x0
+    local dy = wy - seg.y0
+    local rot = seg.worldAngle - math.pi * 0.5
+    local c = math.cos(-rot)
+    local s = math.sin(-rot)
+    return dx * c - dy * s, dx * s + dy * c
+end
+
+function Limb:hitTestSegment(wx, wy, pad)
+    if not self.visible then
+        return false, nil
+    end
+    local extra = pad or 0
+    local bestDist = math.huge
+    local bestSegIdx = nil
+    for idx, cap in ipairs(self:getCollisionCapsules()) do
+        local cx, cy, t = closestPointOnSegment(wx, wy, cap.x1, cap.y1, cap.x2, cap.y2)
+        local r1 = cap.radius1 or cap.radius or 0
+        local r2 = cap.radius2 or cap.radius or 0
+        local capR = r1 + (r2 - r1) * t
+        local effR = capR + extra
+        if effR > 0 then
+            local dx = wx - cx
+            local dy = wy - cy
+            local dist = math.sqrt(dx * dx + dy * dy)
+            if dist <= effR and dist < bestDist then
+                bestDist = dist
+                bestSegIdx = idx
+            end
+        end
+    end
+    return (bestSegIdx ~= nil), bestSegIdx, bestDist
+end
+
+function Limb:addWetMark(segIdx, wx, wy, radius, color, amount)
+    if not self.visible or self.wettable == false then
+        return nil
+    end
+    local seg = self.segments[segIdx or 1]
+    if not seg then
+        return nil
+    end
+    local lx, ly = worldToSegmentLocal(seg, wx, wy)
+    local mark = Wetness.makeLocalMark(lx, ly, radius or 8, color, (amount or 1.0) * (self.wetnessGain or 1.0))
+    if #seg.wetMarks >= (self.maxWetMarks or 64) then
+        table.remove(seg.wetMarks, 1)
+    end
+    seg.wetMarks[#seg.wetMarks + 1] = mark
+    return mark
+end
+
+function Limb:applyWetness(wx, wy, radius, color, amount)
+    local hit, segIdx = self:hitTestSegment(wx, wy, (radius or 8) * 0.65)
+    if hit and segIdx then
+        return self:addWetMark(segIdx, wx, wy, radius, color, amount) ~= nil, segIdx
+    end
+    return false, nil
+end
+
+function Limb:updateWetness(dt)
+    local dry = self.dryRate or 0
+    if dry <= 0 or (dt or 0) <= 0 then
+        return
+    end
+    local dec = dry * dt
+    for _, seg in ipairs(self.segments) do
+        for i = #seg.wetMarks, 1, -1 do
+            local m = seg.wetMarks[i]
+            m.wetness = (m.wetness or 1.0) - dec
+            if m.wetness <= 0.01 then
+                table.remove(seg.wetMarks, i)
+            end
+        end
+    end
+end
+
+function Limb:clearWetMarks()
+    for _, seg in ipairs(self.segments) do
+        seg.wetMarks = {}
+    end
+    return self
+end
+
+function Limb:getWetMarkCount()
+    local total = 0
+    for _, seg in ipairs(self.segments) do
+        total = total + #seg.wetMarks
+    end
+    return total
+end
+
 function Limb:update(dt, entity, bodyMesh)
     local clamped = math.min(dt or 0, 0.05)
     if clamped <= 0 then
@@ -913,6 +1011,24 @@ function Limb:draw(debugMode)
 
         if usedShader then
             love.graphics.setShader()
+        end
+
+        if #seg.wetMarks > 0 then
+            local maskShader = Wetness.getAlphaMaskShader()
+            love.graphics.push()
+            love.graphics.translate(seg.x0, seg.y0)
+            love.graphics.rotate(drawRot)
+            Wetness.drawClippedMarks(seg.wetMarks, function()
+                if maskShader then
+                    love.graphics.setShader(maskShader)
+                end
+                love.graphics.setColor(1, 1, 1, 1)
+                love.graphics.draw(drawable, 0, 0, 0, sx, sy, dw * 0.5, pivotOy)
+                if maskShader then
+                    love.graphics.setShader()
+                end
+            end)
+            love.graphics.pop()
         end
 
         -- Joint pivot dot
