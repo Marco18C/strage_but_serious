@@ -18,7 +18,7 @@ return {
     name = "camiseta",
     label = "Camiseta",
 
-    -- Silueta 9x7: hombros + cuello en U + mangas cortas + tronco + dobladillo
+    -- Silueta 8x11 simétrica: tirantes/hombros + escote + tronco + dobladillo
     layout = {
         " C A . . . . A C ", -- Fila 1: hombros exteriores (C) + anclajes de cuello (A)
         " N N . . . . N N ",
@@ -38,13 +38,10 @@ return {
     height = 138,
 
     -- Ajustes finos por nodo "(col,row)" en coordenadas base locales:
-    -- Compacta ligeramente las columnas de las mangas (1, 2, 8, 9).
+    -- Mitad izquierda (col 1) en espejo exacto respecto a la mitad derecha (col 8).
     nodeOffsets = {
-        ["1,1"] = { 46, 4 },   ["1,2"] = { 46, 6 },
-        ["2,1"] = { 20, 2 },   ["2,2"] = { 20, 1 },  ["2,3"] = { 20, 2 },
-        ["4,2"] = { 0, 3 },    ["5,2"] = { 0, 5 },   ["6,2"] = { 0, 3 },
-        ["8,1"] = { -20, 2 },  ["8,2"] = { -20, 1 }, ["8,3"] = { -20, 2 },
-        ["9,2"] = { -46, 4 },  ["9,3"] = { -46, 6 }
+        ["1,1"] = { 20, 2 },   ["1,2"] = { 20, 1 },  ["1,3"] = { 20, 2 }, ["1,11"] = {20, 3},
+        ["8,1"] = { -20, 2 },  ["8,2"] = { -20, 1 }, ["8,3"] = { -20, 2 }, ["8,11"] = {-20, 3},
     },
 
     -- Anclajes iniciales sobre el BodyMesh:
@@ -68,7 +65,7 @@ return {
     -- Dinamica de tejido resistente (no rompible)
     damping = 0.95,
     stiffness = 10.88,
-    elasticity = 0.22,
+    elasticity = 0.12,
     iterations = 6,
     enableShear = true,
     breakable = false,

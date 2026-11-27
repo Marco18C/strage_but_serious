@@ -24,6 +24,7 @@ function Entity.new(opts)
         zIndex = opts.zIndex or 0,
         bodyColor = opts.bodyColor or { 0.15, 0.21, 0.31, 0.96 },
         borderColor = opts.borderColor or { 0.44, 0.72, 0.98, 0.92 },
+        bodyMesh = opts.bodyMesh or nil,
         bodySpring = Spring.new({
             x = bx,
             y = by,
@@ -544,11 +545,94 @@ function Entity:update(dt)
     self:updatePartsOrdered(clamped)
 end
 
+local function drawConcaveFill(poly)
+    if #poly < 6 then
+        return
+    end
+    local ok, tris = pcall(love.math.triangulate, poly)
+    if ok and tris then
+        for _, tri in ipairs(tris) do
+            love.graphics.polygon("fill", tri)
+        end
+    else
+        love.graphics.polygon("fill", poly)
+    end
+end
+
+function Entity:setBodyMesh(bodyMesh)
+    self.bodyMesh = bodyMesh
+    return self
+end
+
+function Entity:getBodyMesh()
+    return self.bodyMesh
+end
+
 function Entity:drawBody()
     local wx, wy = self:getWorldPosition()
     local w, h = self.width, self.height
     local c = self.bodyColor
     local bc = self.borderColor
+    local energyNorm = self:getMeterNormalized("energia")
+    local resNorm = self:getMeterNormalized("resonancia")
+    local pulse = 0.5 + 0.5 * math.sin(self.breathTime * 2.2)
+
+    local poly = nil
+    if self.bodyMesh and self.bodyMesh.getContourPolygon then
+        local p = self.bodyMesh:getContourPolygon()
+        if p and #p >= 6 then
+            poly = p
+        end
+    end
+
+    if poly then
+        local count = #poly / 2
+        local cx, cy = 0, 0
+        for i = 1, #poly, 2 do
+            cx = cx + poly[i]
+            cy = cy + poly[i + 1]
+        end
+        cx = cx / count
+        cy = cy / count
+
+        local shadowPoly = {}
+        local insetPoly = {}
+        for i = 1, #poly, 2 do
+            local px, py = poly[i], poly[i + 1]
+            shadowPoly[i] = px + 4
+            shadowPoly[i + 1] = py + 10
+            insetPoly[i] = cx + (px - cx) * 0.86
+            insetPoly[i + 1] = cy + (py - cy) * 0.86
+        end
+
+        -- Chassis shadow matching body hitbox polygon
+        love.graphics.setColor(0.02, 0.03, 0.06, 0.45)
+        drawConcaveFill(shadowPoly)
+
+        -- Main blue body hitbox polygon fill
+        love.graphics.setColor(c[1], c[2], c[3], c[4] or 0.96)
+        drawConcaveFill(poly)
+
+        -- Subtle inner polygon panel
+        love.graphics.setColor(0.24, 0.34, 0.48, 0.22)
+        drawConcaveFill(insetPoly)
+
+        -- Core indicator ring
+        love.graphics.setColor(0.25 + resNorm * 0.55, 0.65 + energyNorm * 0.25, 0.95, 0.18 + 0.22 * pulse)
+        love.graphics.circle("fill", cx, cy + 16, 46 + pulse * 6)
+        love.graphics.setColor(0.45, 0.80, 1.0, 0.55)
+        love.graphics.setLineWidth(2)
+        love.graphics.circle("line", cx, cy + 16, 46)
+
+        -- Exact hitbox polygon contour border
+        local prevJoin = love.graphics.getLineJoin()
+        love.graphics.setLineJoin("bevel")
+        love.graphics.setColor(bc[1], bc[2], bc[3], bc[4] or 0.92)
+        love.graphics.setLineWidth(2.6)
+        love.graphics.polygon("line", poly)
+        love.graphics.setLineJoin(prevJoin)
+        return
+    end
 
     love.graphics.push()
     love.graphics.translate(wx, wy)
@@ -566,9 +650,6 @@ function Entity:drawBody()
     love.graphics.rectangle("fill", -w * 0.5 + 14, -h * 0.5 + 14, w - 28, h - 28, 28, 28)
 
     -- Core indicator ring
-    local energyNorm = self:getMeterNormalized("energia")
-    local resNorm = self:getMeterNormalized("resonancia")
-    local pulse = 0.5 + 0.5 * math.sin(self.breathTime * 2.2)
     love.graphics.setColor(0.25 + resNorm * 0.55, 0.65 + energyNorm * 0.25, 0.95, 0.18 + 0.22 * pulse)
     love.graphics.circle("fill", 0, 26, 46 + pulse * 6)
     love.graphics.setColor(0.45, 0.80, 1.0, 0.55)

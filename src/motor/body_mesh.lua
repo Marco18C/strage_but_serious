@@ -130,6 +130,7 @@ function BodyMesh.new(opts)
         height = opts.height or 268,
         zIndex = opts.zIndex or 3,
         visible = (opts.visible ~= false),
+        drawSprite = (opts.drawSprite ~= false),
 
         -- Independent body collider switches
         useCircleColliders = (opts.useCircleColliders ~= false),
@@ -786,44 +787,46 @@ function BodyMesh:draw(debugMode, entity)
         wx, wy = ent:getWorldPosition()
     end
 
-    local drawable = Assets.get(self.spriteKey, self.width, self.height, self.spriteOpts)
-    local dw, dh = drawable:getDimensions()
+    if self.drawSprite then
+        local drawable = Assets.get(self.spriteKey, self.width, self.height, self.spriteOpts)
+        local dw, dh = drawable:getDimensions()
 
-    local usedShader = false
-    if self.shader and self.shaderEnabled and self.deformEnabled then
-        local ax, ay, bx, by = self:getSideOffsets()
-        local amp = self.deformAmplitude
-        local maxUv = self.maxUvDeform
-        local uxA = clamp((ax * amp) / math.max(1, self.width), -maxUv, maxUv)
-        local uyA = clamp((ay * amp) / math.max(1, self.height), -maxUv, maxUv)
-        local uxB = clamp((bx * amp) / math.max(1, self.width), -maxUv, maxUv)
-        local uyB = clamp((by * amp) / math.max(1, self.height), -maxUv, maxUv)
-        local bulge = clamp(((ax - bx) * amp * self.bulgeAmplitude) / 140, -0.42, 0.42)
+        local usedShader = false
+        if self.shader and self.shaderEnabled and self.deformEnabled then
+            local ax, ay, bx, by = self:getSideOffsets()
+            local amp = self.deformAmplitude
+            local maxUv = self.maxUvDeform
+            local uxA = clamp((ax * amp) / math.max(1, self.width), -maxUv, maxUv)
+            local uyA = clamp((ay * amp) / math.max(1, self.height), -maxUv, maxUv)
+            local uxB = clamp((bx * amp) / math.max(1, self.width), -maxUv, maxUv)
+            local uyB = clamp((by * amp) / math.max(1, self.height), -maxUv, maxUv)
+            local bulge = clamp(((ax - bx) * amp * self.bulgeAmplitude) / 140, -0.42, 0.42)
 
-        self.shader:send("uSideAOffset", { uxA, uyA })
-        self.shader:send("uSideBOffset", { uxB, uyB })
-        self.shader:send("uBulge", bulge)
-        self.shader:send("uAsymmetry", 0.0)
-        self.shader:send("uTime", self.time)
-        self.shader:send("uSmear", 0.0)
-        love.graphics.setShader(self.shader)
-        usedShader = true
-    end
+            self.shader:send("uSideAOffset", { uxA, uyA })
+            self.shader:send("uSideBOffset", { uxB, uyB })
+            self.shader:send("uBulge", bulge)
+            self.shader:send("uAsymmetry", 0.0)
+            self.shader:send("uTime", self.time)
+            self.shader:send("uSmear", 0.0)
+            love.graphics.setShader(self.shader)
+            usedShader = true
+        end
 
-    love.graphics.setColor(1, 1, 1, 1)
-    love.graphics.draw(
-        drawable,
-        wx,
-        wy,
-        0,
-        self.width / dw,
-        self.height / dh,
-        dw * 0.5,
-        dh * 0.5
-    )
+        love.graphics.setColor(1, 1, 1, 1)
+        love.graphics.draw(
+            drawable,
+            wx,
+            wy,
+            0,
+            self.width / dw,
+            self.height / dh,
+            dw * 0.5,
+            dh * 0.5
+        )
 
-    if usedShader then
-        love.graphics.setShader()
+        if usedShader then
+            love.graphics.setShader()
+        end
     end
 
     if debugMode then
