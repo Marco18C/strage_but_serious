@@ -24,24 +24,23 @@ return {
         " N N . . . . N N ",
         " N N . . . . N N ",
         " N N . . . . N N ", -- Fila 2: parte superior de mangas y base curva del escote
-        " N N N N N N N N ", -- Fila 3: mangas completas y zona pectoral
-        " N N N N N N N N ", -- Fila 4: axilas recortadas y laterales superiores del tronco
+        " C N N N N N N C ", -- Fila 3: mangas completas y zona pectoral
+        " C N N N N N N C ", -- Fila 4: axilas recortadas y laterales superiores del tronco
         " C N N N N N N C ", -- Fila 5: laterales medios (cintura)
-        " C N N N N N N C ", -- Fila 6: laterales bajos
-        " A N N N N N N A ", -- Fila 7: esquinas del dobladillo con mayor probabilidad de snag
-        " S N N N N N N S ",
-        " S N N N N N N S ",
+        " S N N N N N N S ", -- Fila 6: laterales bajos
+        " S N N N N N N S ", -- Fila 7: esquinas del dobladillo con mayor probabilidad de snag
+        " . N N N N N N . ",
     },
 
     -- Dimensiones base antes de ajustar al BodyMesh (ajustadas para mantener proporciones)
-    width = 210,
-    height = 138,
+    width = 224,
+    height = 165,
 
     -- Ajustes finos por nodo "(col,row)" en coordenadas base locales:
     -- Mitad izquierda (col 1) en espejo exacto respecto a la mitad derecha (col 8).
     nodeOffsets = {
-        ["1,1"] = { 20, 2 },   ["1,2"] = { 20, 1 },  ["1,3"] = { 20, 2 }, ["1,11"] = {20, 3},
-        ["8,1"] = { -20, 2 },  ["8,2"] = { -20, 1 }, ["8,3"] = { -20, 2 }, ["8,11"] = {-20, 3},
+        ["1,1"] = { 20, 2 },   ["1,2"] = { 20, 1 },  ["1,3"] = { 20, 2 },  ["1,4"] = { 20, 2 }, ["2,10"] = {20, 3},
+        ["8,1"] = { -20, 2 },  ["8,2"] = { -20, 1 }, ["8,3"] = { -20, 2 },  ["8,4"] = { -20, 2 }, ["7,10"] = {-20, 3},
     },
 
     -- Anclajes iniciales sobre el BodyMesh:
@@ -65,7 +64,7 @@ return {
     -- Dinamica de tejido resistente (no rompible)
     damping = 0.95,
     stiffness = 10.88,
-    elasticity = 0.12,
+    elasticity = 0.82,
     iterations = 6,
     enableShear = true,
     breakable = false,

@@ -386,7 +386,7 @@ local prenda = Cloth.new({
     segmentRadius = 4,         -- radio físico por segmento colisionable
     enableShear = true,        -- enlaces diagonales anti-colapso
 
-    -- Colisión granular al nacer (ver secciones 7.3 y 7.4)
+    -- Colisión granular al nacer (ver secciones 7.4 y 7.5)
     defaultNodeCollision = false,
     nodeCollisionMap = { ... },
     defaultSegmentCollision = false,
@@ -445,7 +445,7 @@ prenda:applyDrapeAnchors(bodyMesh)
 
 ### 7.2 Cómo establecer la posición inicial de la tela
 
-Al construir la malla en [`Cloth:buildGrid`](src/motor/cloth.lua#L1084-L1197), existen **tres formas** de fijar dónde aparece cada nodo de la tela al iniciar la escena (o al reiniciarla con `cloth:reset(bodyMesh)`):
+Al construir la malla en [`Cloth:buildGrid`](src/motor/cloth.lua#L1494-L1764), existen **tres formas** de fijar dónde aparece cada nodo de la tela al iniciar la escena (o al reiniciarla con `cloth:reset(bodyMesh)`):
 
 #### Opción A: Posición libre por centro y tamaño (`x`, `y`, `width`, `height`, sin `drapeAnchors`)
 
@@ -469,7 +469,7 @@ local dy   = self.height / (self.rows - 1)
 
 #### Opción B: Posición acoplada al cuerpo con `drapeAnchors` + `applyDrapeAnchors(bodyMesh)`
 
-Cuando la tela debe nacer colocada sobre el `BodyMesh`, añade `drapeAnchors` en `Cloth.new` y ejecuta `prenda:applyDrapeAnchors(bodyMesh)` justo después. [`Cloth:applyDrapeAnchors`](src/motor/cloth.lua#L1199-L1281) evalúa la posición mundial actual de cada `bodyNodeId` mediante `bodyMesh:getNodeWorldPosition(bodyNodeId)` y suma `offsetX`, `offsetY`:
+Cuando la tela debe nacer colocada sobre el `BodyMesh`, añade `drapeAnchors` en `Cloth.new` y ejecuta `prenda:applyDrapeAnchors(bodyMesh)` justo después. [`Cloth:applyDrapeAnchors`](src/motor/cloth.lua#L1766-L1846) evalúa la posición mundial actual de cada `bodyNodeId` mediante `bodyMesh:getNodeWorldPosition(bodyNodeId)` y suma `offsetX`, `offsetY`:
 
 ```lua
 local prenda = Cloth.new({
@@ -516,9 +516,121 @@ Si modificas la distancia relativa entre nodos individuales (y no solo una trasl
 
 ---
 
-### 7.3 Cómo activar y desactivar nodos de la tela (colisión y estado)
+### 7.3 Cómo crear y colocar una forma no rectangular a la tela (paso a paso)
 
-Cada nodo (`node`) nace con una bandera booleana `node.collidable` resuelta en [`Cloth:resolveNodeCollision`](src/motor/cloth.lua#L978-L1001).
+Además de cuadrículas rectangulares uniformes, el motor permite definir **siluetas personalizadas** (con recortes, perfiles acampanados, mangas, escotes o refuerzos) mediante archivos Lua en `assets/cloths/` cargados por [`Cloth.loadShape`](src/motor/cloth.lua#L180-L237) (ver ejemplos reales en [assets/cloths/camiseta.lua](assets/cloths/camiseta.lua) y [assets/cloths/lampara.lua](assets/cloths/lampara.lua)).
+
+#### Paso 1: Crear el archivo de plantilla en `assets/cloths/<nombre>.lua`
+
+Crea un archivo Lua en `assets/cloths/` (por ejemplo `assets/cloths/mi_prenda.lua`) que devuelva una tabla con la definición de la silueta y sus parámetros físicos por defecto. Si la ruta no existe o tiene un error de sintaxis, `Cloth.new` **no detiene la ejecución**: registra `cloth.shapeFallbackUsed = true` y crea una cuadrícula rectangular de respaldo.
+
+*(Puedes cambiar la carpeta base con `Cloth.setShapesBasePath("otra/ruta")` y limpiar caché tras editar en disco con `Cloth.clearShapeCache()`.)*
+
+#### Paso 2: Recortar la silueta con la rejilla ASCII `layout`
+
+Cada cadena dentro de `layout` representa una fila (de arriba hacia abajo) y cada símbolo no vacío representa una columna (de izquierda a derecha; los espacios entre caracteres son solo para legibilidad):
+
+| Símbolo | ¿Crea nodo? | Colisión | Atoro (`snag`) | Comportamiento especial |
+| --- | --- | --- | --- | --- |
+| `.` o `_` | **No** (`nil`) | — | — | Recorta la celda (hueco de escote, axila o contorno exterior). |
+| `#` | Sí | Hereda `defaultNodeCollision` | Hereda `defaultNodeSnaggable` | Nodo estándar. |
+| `C` | Sí | **Activa** (`true`) | Normal (`1.0x`) | Bordes y laterales colisionables. |
+| `N` | Sí | **Desactivada** (`false`) | Desactivada | Zona interior suave que reposa sobre el torso sin rebotar. |
+| `S` | Sí | **Activa** (`true`) | **Prioritaria (`2.0x`)** | Esquinas o dobladillos candidatos a atorarse. |
+| `X` | Sí | **Activa** (`true`) | Desactivada (`false`) | Colisiona y desliza sin engancharse nunca. |
+| `A` | Sí | **Activa** (`true`) | Normal | Genera un anclaje liberable automático (si no defines `drapeAnchors`). |
+| `P` | Sí | **Activa** (`true`) | Desactivada | Nodo fijado permanentemente en su posición inicial (`pinned = true`). |
+
+> [!NOTE]
+> Cuando una celda de `2x2` tiene exactamente **3 nodos activos y 1 recorte `.`**, [`Cloth:buildGrid`](src/motor/cloth.lua#L1681-L1739) crea automáticamente un triángulo de borde (`triLinks`) y un enlace diagonal (`kind = "border"`), logrando hombros inclinados, escotes curvos y paredes acampanadas sin escalones.
+
+#### Paso 3: Moldear proporciones con `rowWidths` y `nodeOffsets` (opcional)
+
+- **`rowWidths`:** lista de multiplicadores horizontales por fila (de `1` a `rows`), ideal para siluetas cónicas o acampanadas (estrechas arriba y anchas abajo):
+  ```lua
+  rowWidths = { 0.88, 0.90, 1.04, 0.92, 1.02, 1.14 },
+  ```
+- **`nodeOffsets`:** tabla indexada por `"col,row"` con `{ dx, dy }` locales (o función `(col, row, u, v, x, y, w, h) -> dx, dy`) para afinar esquinas, tirantes o curvas. Para mantener simetría horizontal en una malla de `N` columnas, refleja cada columna `c` con `N + 1 - c` invirtiendo el signo de `dx`:
+  ```lua
+  nodeOffsets = {
+      ["1,1"] = { 20, 2 },   ["1,2"] = { 20, 1 },
+      ["8,1"] = { -20, 2 },  ["8,2"] = { -20, 1 }
+  },
+  ```
+
+#### Paso 4: Configurar enlaces personalizados y colisión de bordes (opcional)
+
+- **Colisión automática solo en el contorno exterior:** usa `segmentCollisionMap = { border = true }` (o `borderOnly = true`), o una función que evalúe `kind == "struct" or kind == "border"` y `isBorder`.
+- **Refuerzos adicionales (`customLinks`):** une cualquier par de nodos activos con un enlace extra (por ejemplo, un aro superior rígido):
+  ```lua
+  customLinks = {
+      { col1 = 3, row1 = 1, col2 = 5, row2 = 1, kind = "struct", collidable = true }
+  },
+  ```
+- **Aberturas o cortes (`disabledLinks` / `linkFilter`):** omite enlaces concretos con `disabledLinks = { ["4,5-5,5"] = true }` o una función `linkFilter(a, b, kind, orientation, cols, rows) -> boolean`.
+
+#### Paso 5: Plantilla completa de ejemplo (`assets/cloths/mi_prenda.lua`)
+
+```lua
+return {
+    name = "mi_prenda",
+    label = "Prenda Personalizada",
+    layout = {
+        " . . A C A . . ",
+        " . C C N C C . ",
+        " . C N N N C . ",
+        " C N N N N N C ",
+        " S C C C C C S ",
+    },
+    width = 166,
+    height = 132,
+    rowWidths = { 0.88, 0.92, 1.04, 0.96, 1.12 },
+    defaultNodeCollision = false,
+    defaultSegmentCollision = false,
+    segmentCollisionMap = { border = true },
+    damping = 0.94,
+    stiffness = 0.90,
+    breakable = true,
+    tearThreshold = 1.74,
+    color = { 0.62, 0.44, 0.22, 0.92 },
+    borderColor = { 1.0, 0.84, 0.48, 0.96 }
+}
+```
+
+#### Paso 6: Instanciarla en la escena
+
+Pasa `shape = "mi_prenda"` en `Cloth.new(...)`. Cualquier opción que indiques en `Cloth.new` (como `x`, `y`, `zIndex`, `breakable`, `grabRequireContracted`, `drapeAnchors` o *callbacks*) **sobrescribe** el valor por defecto de la plantilla:
+
+```lua
+local prenda = Cloth.new({
+    id = "mi_prenda",
+    shape = "mi_prenda",     -- busca assets/cloths/mi_prenda.lua (o acepta shapeDef / layout inline)
+    x = 980,
+    y = 415,
+    zIndex = 15,
+    spriteKey = "cloth_mi_prenda",
+    -- drapeAnchors = false, -- opcional: desactiva los anclajes automáticos generados por letras 'A'
+    onTear = function(ev) end
+})
+
+-- Aplica los anclajes definidos en la plantilla (letras 'A' o drapeAnchors):
+prenda:applyDrapeAnchors(self.bodyMesh)
+```
+
+> [!TIP]
+> También puedes definir una forma *inline* sin crear archivo externo pasando `layout = { ... }` o `shapeDef = { ... }` directamente en `Cloth.new`.
+
+#### Paso 7: Verificar la silueta y evitar deformaciones al iniciar
+
+- Usa `F1` en tiempo de ejecución para inspeccionar nodos activos, bordes colisionables y anclajes, o consulta por código `prenda:getShapeInfo()` (`activeNodes`, `quadCount`, `triCount`, `fallbackUsed`) y `prenda:isCellActive(col, row)`.
+- Para modificar estado de nodos en caliente tras crear una silueta, dispones de `setNodeCollision`, `setNodeSnaggable`, `isNodeSnaggable`, `setNodePinned` e `isNodePinned`.
+- **Regla anti-deformación inicial:** asegúrate de que ningún nodo con colisión activa (`C`, `S`, `X`) nazca **dentro** del polígono de `BodyMesh`, de un `PartObject` (como `pendulo_izq`/`pendulo_der`) ni de una cápsula de `Limb`. Si un nodo interior queda encima del cuerpo o de una pieza, márcalo con `N` o amplía `width` / `nodeOffsets` para sacar los bordes colisionables del área ocupada.
+
+---
+
+### 7.4 Cómo activar y desactivar nodos de la tela (colisión y estado)
+
+Cada nodo (`node`) nace con una bandera booleana `node.collidable` resuelta en [`Cloth:resolveNodeCollision`](src/motor/cloth.lua#L1285-L1314).
 
 - **Si `node.collidable == true`:** el nodo evalúa barrido continuo (*swept CCD*), colisión dura y atoros contra `BodyMesh`, `PartObject` (excepto `"capsula_cavidad"`) y `Limb`. **Nunca** puede atravesar un obstáculo por fuerte o rápido que se jale.
 - **Si `node.collidable == false`:** el nodo participa en la malla elástica (resortes, agarre con mano, dibujo del mesh), pero atraviesa libremente los colisionadores sin provocar rebotes ni saltos sobre el cuerpo.
@@ -600,9 +712,9 @@ prenda:releaseAllSnags("manual")
 
 ---
 
-### 7.4 Cómo activar y desactivar segmentos (enlaces) de la tela
+### 7.5 Cómo activar y desactivar segmentos (enlaces) de la tela
 
-Cada enlace entre dos nodos (`link.a`, `link.b`) tiene `link.collidable` (por defecto `defaultSegmentCollision = false`), evaluado en [`Cloth:resolveSegmentCollision`](src/motor/cloth.lua#L1003-L1029).
+Cada enlace entre dos nodos (`link.a`, `link.b`) tiene `link.collidable` (por defecto `defaultSegmentCollision = false`), evaluado en [`Cloth:resolveSegmentCollision`](src/motor/cloth.lua#L1347-L1382).
 
 #### Al crear la tela (`defaultSegmentCollision` + `segmentCollisionMap`)
 
@@ -642,7 +754,7 @@ local segActivos, segTotal = prenda:getSegmentCollisionCount()
 > - Coloca `drapeAnchors` fuera del radio de los nodos guía (`radius` + `nodeRadius`) para que la tela no nazca incrustada dentro de un colisionador.
 > - Deja `defaultNodeCollision = false` y `defaultSegmentCollision = false` en la zona central que reposa sobre el torso, activando `true` en bordes inferiores, dobladillos o zonas diseñadas para envolver, chocar o atorarse. Así evitas vibraciones al descansar sobre los nodos internos y garantizas no-penetración absoluta donde el borde interactúa con partes y extremidades.
 
-### 7.5 Comportamiento físico bajo tirones extremos
+### 7.6 Comportamiento físico bajo tirones extremos
 
 El *solver* de [src/motor/cloth.lua](src/motor/cloth.lua) garantiza físicamente que:
 1. **Ningún nodo o segmento colisionable atraviesa obstáculos:** cada movimiento (externo, Verlet, agarre de mano sub-escalado y cada iteración de restricciones) pasa por barrido continuo y proyección dura.
