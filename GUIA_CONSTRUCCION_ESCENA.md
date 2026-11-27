@@ -479,6 +479,9 @@ local prenda = Cloth.new({
 
     -- Dinámica de malla (sin gravedad)
     damping = 0.95,            -- [0.80 .. 0.999]
+    airDrag = 2.2,             -- frenado en aire cuando el nodo no está apoyado ni agarrado (s⁻¹)
+    surfaceFriction = 8.5,     -- fricción adicional sobre superficies/colisionadores en contacto (s⁻¹)
+    stopThreshold = 8.0,       -- umbral de velocidad por debajo del cual el nodo corta exactamente a 0 (alias: minVelocity)
     stiffness = 0.88,          -- [0.10 .. 1.0]
     elasticity = 0.40,         -- [0.0 .. 1.0] (influye en acumulación de esfuerzo al soltar atoro)
     iterations = 6,            -- iteraciones acopladas del solver
@@ -546,6 +549,9 @@ local prenda = Cloth.new({
 
 -- Obligatorio si definiste drapeAnchors:
 prenda:applyDrapeAnchors(bodyMesh)
+-- Ajuste en vivo de frenado en aire / fricción / corte a cero:
+-- prenda:setMotionConfig({ airDrag = 4.0, surfaceFriction = 10.0, stopThreshold = 8.0 })
+-- prenda:getMotionConfig(), prenda:getMaxNodeSpeed(), prenda:isAtRest()
 ```
 
 > [!IMPORTANT]

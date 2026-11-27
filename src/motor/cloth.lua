@@ -888,6 +888,10 @@ local function sweepNodeMove(startX, startY, targetX, targetY, radius, colliders
                 lastNx, lastNy = pnx, pny
                 lastEdge = pEdge or lastEdge
                 totalPen = totalPen + pen
+            else
+                -- Boundary-graze guard when sweep reports t==0 at exact surface threshold
+                curX = curX + bestNx * SURFACE_EPS
+                curY = curY + bestNy * SURFACE_EPS
             end
         else
             curX = curX + (destX - curX) * bestT + bestNx * SURFACE_EPS
@@ -1227,6 +1231,8 @@ function Cloth.new(opts)
     end
 
     local breakable = (merged.breakable == true) or (merged.allowTear == true)
+    local stopThr = math.max(0, (merged.stopThreshold ~= nil) and merged.stopThreshold
+        or ((merged.minVelocity ~= nil) and merged.minVelocity or 8.0))
 
     local self = setmetatable({
         id = merged.id or ("cloth_" .. tostring(math.random(1000, 9999))),
@@ -1252,6 +1258,12 @@ function Cloth.new(opts)
         spawnY = startY,
 
         damping = clamp(merged.damping or 0.95, 0.80, 0.999),
+        airDrag = math.max(0, (merged.airDrag ~= nil) and merged.airDrag or 2.2),
+        surfaceFriction = math.max(0, (merged.surfaceFriction ~= nil) and merged.surfaceFriction or 8.5),
+        stopThreshold = stopThr,
+        minVelocity = stopThr,
+        _lastStopThreshold = stopThr,
+        _lastMinVelocity = stopThr,
         stiffness = clamp(merged.stiffness or 0.88, 0.10, 1.0),
         elasticity = clamp(merged.elasticity or 0.35, 0.0, 1.0),
         iterations = math.max(1, merged.iterations or 6),
@@ -1329,7 +1341,10 @@ function Cloth.new(opts)
         lastSlideTime = -10,
         globalSnagCooldown = 0,
         drapeSettleTime = 0,
-        lastSnagInfo = nil
+        lastSnagInfo = nil,
+        maxNodeSpeed = 0,
+        atRest = true,
+        hasMovingSnag = false
     }, Cloth)
 
     self:buildGrid()
@@ -1647,6 +1662,16 @@ function Cloth:buildGrid()
                     iterY = y,
                     baseLocalX = x - self.spawnX,
                     baseLocalY = y - self.spawnY,
+                    vx = 0,
+                    vy = 0,
+                    inContact = false,
+                    isStopped = true,
+                    _frameStartX = x,
+                    _frameStartY = y,
+                    _externalPush = false,
+                    _contactThisFrame = false,
+                    _activeCollisionPush = false,
+                    _wasInContactBeforeStep = false,
                     blocked = false,
                     blockNx = 0,
                     blockNy = 0,
@@ -1928,12 +1953,17 @@ function Cloth:applyDrapeAnchors(bodyMesh)
         node.safeY = item.ay
         node.iterX = item.ax
         node.iterY = item.ay
+        node.vx = 0
+        node.vy = 0
+        node.isStopped = true
         local effort = self.snagReleaseEffort * (anc.effortMultiplier or 1.0)
         if self:addSnag(node, item.cid, item.ctype, item.ax, item.ay, effort, anc.nx or 0, anc.ny or -1, true) then
             node.snag.offsetX = anc.offsetX or 0
             node.snag.offsetY = anc.offsetY or 0
         end
     end
+    self.maxNodeSpeed = 0
+    self.atRest = true
 end
 
 function Cloth:reset(bodyMesh)
@@ -1941,6 +1971,8 @@ function Cloth:reset(bodyMesh)
     if bodyMesh then
         self:applyDrapeAnchors(bodyMesh)
     end
+    self.maxNodeSpeed = 0
+    self.atRest = true
     return self
 end
 
@@ -2097,6 +2129,89 @@ function Cloth:isBroken()
     return self.brokenCount > 0
 end
 
+function Cloth:resolveStopThreshold()
+    local st = self.stopThreshold
+    local mv = self.minVelocity
+    local val = self._lastStopThreshold or 8.0
+    if st ~= nil and st ~= self._lastStopThreshold then
+        val = math.max(0, st)
+    elseif mv ~= nil and mv ~= self._lastMinVelocity then
+        val = math.max(0, mv)
+    elseif st ~= nil then
+        val = math.max(0, st)
+    elseif mv ~= nil then
+        val = math.max(0, mv)
+    end
+    self.stopThreshold = val
+    self.minVelocity = val
+    self._lastStopThreshold = val
+    self._lastMinVelocity = val
+    return val
+end
+
+function Cloth:setMotionConfig(opts)
+    if not opts then
+        return self
+    end
+    if opts.airDrag ~= nil then
+        self.airDrag = math.max(0, opts.airDrag)
+    end
+    if opts.surfaceFriction ~= nil then
+        self.surfaceFriction = math.max(0, opts.surfaceFriction)
+    end
+    local thr = (opts.stopThreshold ~= nil) and opts.stopThreshold or opts.minVelocity
+    if thr ~= nil then
+        local v = math.max(0, thr)
+        self.stopThreshold = v
+        self.minVelocity = v
+        self._lastStopThreshold = v
+        self._lastMinVelocity = v
+    end
+    if opts.damping ~= nil then
+        self.damping = clamp(opts.damping, 0.80, 0.999)
+    end
+    return self
+end
+
+function Cloth:getMotionConfig()
+    local thr = self:resolveStopThreshold()
+    return {
+        airDrag = self.airDrag,
+        surfaceFriction = self.surfaceFriction,
+        stopThreshold = thr,
+        minVelocity = thr,
+        damping = self.damping
+    }
+end
+
+function Cloth:getMaxNodeSpeed()
+    return self.maxNodeSpeed or 0
+end
+
+function Cloth:isAtRest()
+    return self.atRest == true
+end
+
+function Cloth:applyImpulse(vx, vy, dtRef)
+    local stepDt = math.max(1e-4, dtRef or (1 / 60))
+    local dvx = vx or 0
+    local dvy = vy or 0
+    for _, node in ipairs(self.nodes) do
+        if (not node.pinned) and (not node.snag) then
+            node.oldX = node.x - dvx * stepDt
+            node.oldY = node.y - dvy * stepDt
+            node.vx = dvx
+            node.vy = dvy
+            node.isStopped = (dvx == 0 and dvy == 0)
+        end
+    end
+    if dvx ~= 0 or dvy ~= 0 then
+        self.atRest = false
+        self.maxNodeSpeed = math.max(self.maxNodeSpeed or 0, math.sqrt(dvx * dvx + dvy * dvy))
+    end
+    return self
+end
+
 function Cloth:getStats()
     return {
         snagCount = self.snagCount,
@@ -2105,7 +2220,12 @@ function Cloth:getStats()
         maxStrain = self.maxStrain,
         contactCount = self.contactCount,
         clearedBody = self.clearedBody,
-        grabbed = (self.grabbedNode ~= nil)
+        grabbed = (self.grabbedNode ~= nil),
+        maxSpeed = self.maxNodeSpeed or 0,
+        atRest = (self.atRest == true),
+        airDrag = self.airDrag,
+        surfaceFriction = self.surfaceFriction,
+        stopThreshold = self:resolveStopThreshold()
     }
 end
 
@@ -2144,6 +2264,7 @@ end
 
 function Cloth:updateSnags(dt, hand, bodyMesh, parts, limbs)
     local activeSnags = 0
+    local anyMovingSnag = false
     local cx, cy = nil, nil
     if hand and hand:isInContact() then
         cx, cy = hand:getContactPoint()
@@ -2153,7 +2274,11 @@ function Cloth:updateSnags(dt, hand, bodyMesh, parts, limbs)
         local s = node.snag
         if s then
             s.time = s.time + dt
+            local prevAx, prevAy = s.anchorX, s.anchorY
             updateColliderAnchorForSnag(s, bodyMesh, parts, limbs)
+            if ((s.anchorX - prevAx) ^ 2 + (s.anchorY - prevAy) ^ 2) > 1e-4 then
+                anyMovingSnag = true
+            end
             node.x = s.anchorX
             node.y = s.anchorY
             node.oldX = s.anchorX
@@ -2221,6 +2346,7 @@ function Cloth:updateSnags(dt, hand, bodyMesh, parts, limbs)
     end
 
     self.snagCount = activeSnags
+    self.hasMovingSnag = anyMovingSnag
 end
 
 function Cloth:setGrabConfig(opts)
@@ -2623,14 +2749,38 @@ local function applyBilateralImpulse(col, nx, ny, pen, react, nodeScale, limbSca
     end
 end
 
-function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits, colliders)
+local SURFACE_CONTACT_SKIN = 0.75
+
+local function applyNodeSurfaceFriction(node, col, edge, surfFric, dt, surfaceBraked)
+    if surfaceBraked[node] or node._externalPush or node.pinned or node.snag or surfFric <= 0 then
+        return false
+    end
+    local colVx, colVy = col.vx or 0, col.vy or 0
+    local surfRough = (col.snagFriction or (edge and edge.snagFriction) or 0)
+    local surfFactor = math.exp(-surfFric * (1 + surfRough * 0.35) * dt)
+    local colDx = colVx * dt
+    local colDy = colVy * dt
+    local curDx = node.x - node.oldX
+    local curDy = node.y - node.oldY
+    node.oldX = node.x - (colDx + (curDx - colDx) * surfFactor)
+    node.oldY = node.y - (colDy + (curDy - colDy) * surfFactor)
+    surfaceBraked[node] = true
+    return true
+end
+
+function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits, colliders, grabActive)
     local contacts = 0
     local maxSlideSpeed = 0
     local slideX, slideY = 0, 0
     local react = self.reactionForce
+    local isHeld = (grabActive == true) or (self.grabbedNode ~= nil)
+    local surfFric = math.max(0, self.surfaceFriction or 0)
+    local stopVel = self:resolveStopThreshold()
+    local surfaceBraked = {}
 
     for node, rec in pairs(nodeHits) do
         contacts = contacts + 1
+        node._contactThisFrame = true
         local vx = (node.x - node.oldX) / dt
         local vy = (node.y - node.oldY) / dt
         local col = rec.col
@@ -2638,8 +2788,14 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits, col
         local pen = math.min(rec.pen, 28)
 
         -- Strip remaining inward normal velocity & project previous position outside collider
-        local rvx = vx - (col.vx or 0)
-        local rvy = vy - (col.vy or 0)
+        local colVx, colVy = col.vx or 0, col.vy or 0
+        local colSpeed = math.sqrt(colVx * colVx + colVy * colVy)
+        if colSpeed > stopVel * 0.5 or rec.pen > 1.0 then
+            node._activeCollisionPush = true
+        end
+
+        local rvx = vx - colVx
+        local rvy = vy - colVy
         local vn = rvx * nx + rvy * ny
         if vn < 0 then
             local corrX = -vn * nx * dt
@@ -2666,15 +2822,9 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits, col
             slideX, slideY = node.x, node.y
         end
 
-        if col.sourceType == "body" then
-            local fric = clamp(1 - (col.snagFriction or 0.3) * 0.28, 0.4, 0.98)
-            node.oldX = node.x - (node.x - node.oldX) * fric
-            node.oldY = node.y - (node.y - node.oldY) * fric
-        elseif col.sourceType == "body_poly" then
-            local sf = rec.edge and rec.edge.snagFriction or 0.35
-            local fric = clamp(1 - sf * 0.28, 0.4, 0.98)
-            node.oldX = node.x - (node.x - node.oldX) * fric
-            node.oldY = node.y - (node.y - node.oldY) * fric
+        -- Apply configurable surfaceFriction relative to collider motion when not held/externally dragged
+        if not isHeld then
+            applyNodeSurfaceFriction(node, col, rec.edge, surfFric, dt, surfaceBraked)
         end
 
         applyBilateralImpulse(col, nx, ny, pen, react, 8, 0.08, rec.edge)
@@ -2727,19 +2877,55 @@ function Cloth:finalizeContactsAndReactions(dt, bodyMesh, nodeHits, segHits, col
     for link, rec in pairs(segHits) do
         if not link.broken then
             link.lastContact = true
+            link.a._contactThisFrame = true
+            link.b._contactThisFrame = true
             contacts = contacts + 1
             local col = rec.col
             local pen = math.min(rec.pen, 28)
+            local colVx, colVy = col.vx or 0, col.vy or 0
+            local colSpeed = math.sqrt(colVx * colVx + colVy * colVy)
+            if colSpeed > stopVel * 0.5 or rec.pen > 1.0 then
+                link.a._activeCollisionPush = true
+                link.b._activeCollisionPush = true
+            end
+            if not isHeld then
+                applyNodeSurfaceFriction(link.a, col, rec.edge, surfFric, dt, surfaceBraked)
+                applyNodeSurfaceFriction(link.b, col, rec.edge, surfFric, dt, surfaceBraked)
+            end
             local segVx = ((link.a.x - link.a.oldX) + (link.b.x - link.b.oldX)) * 0.5 / dt
             local segVy = ((link.a.y - link.a.oldY) + (link.b.y - link.b.oldY)) * 0.5 / dt
-            local rvx = segVx - (col.vx or 0)
-            local rvy = segVy - (col.vy or 0)
+            local rvx = segVx - colVx
+            local rvy = segVy - colVy
             local tangSpeed = math.abs(rvx * (-rec.ny) + rvy * rec.nx)
             if tangSpeed > maxSlideSpeed then
                 maxSlideSpeed = tangSpeed
                 slideX, slideY = rec.hitX, rec.hitY
             end
             applyBilateralImpulse(col, rec.nx, rec.ny, pen, react, 6, 0.05, rec.edge)
+        end
+    end
+
+    -- Detect nodes resting flush / supported on any surface within SURFACE_CONTACT_SKIN without penetrating
+    if colliders and #colliders > 0 then
+        local skinRadius = self.nodeRadius + SURFACE_CONTACT_SKIN
+        for _, node in ipairs(self.nodes) do
+            if node.collidable and (not node._contactThisFrame) and (not node.pinned) and (not node.snag) then
+                for _, col in ipairs(colliders) do
+                    local nearSurface, _, _, _, _, _, hitEdge = projectPointOutOfCollider(node.x, node.y, skinRadius, col)
+                    if nearSurface then
+                        node._contactThisFrame = true
+                        contacts = contacts + 1
+                        local colVx, colVy = col.vx or 0, col.vy or 0
+                        if math.sqrt(colVx * colVx + colVy * colVy) > stopVel * 0.5 then
+                            node._activeCollisionPush = true
+                        end
+                        if not isHeld then
+                            applyNodeSurfaceFriction(node, col, hitEdge, surfFric, dt, surfaceBraked)
+                        end
+                        break
+                    end
+                end
+            end
         end
     end
 
@@ -2815,13 +3001,27 @@ function Cloth:update(dt, ctx)
     local nodeHits = {}
     local segHits = {}
 
+    local hand = ctx.hand
+    local canGrab = (ctx.canGrab ~= false)
+    local grabActive, grabX, grabY, grabGrip = self:acquireHandGrab(hand, canGrab)
+    local stopVel = self:resolveStopThreshold()
+    local airDrag = math.max(0, self.airDrag or 0)
+    local airFactor = ((not grabActive) and airDrag > 0) and math.exp(-airDrag * clamped) or 1.0
+
     for _, node in ipairs(self.nodes) do
+        node._frameStartX = node.x
+        node._frameStartY = node.y
+        node._wasInContactBeforeStep = (node.inContact == true)
+        node._externalPush = false
+        node._contactThisFrame = false
+        node._activeCollisionPush = false
         node.blocked = false
         node.blockNx = 0
         node.blockNy = 0
         -- Sweep external displacement (e.g. pullNode) against colliders before Verlet step
-        if node.collidable and (not node.pinned) and (not node.snag) then
-            if (node.x - node.safeX) ^ 2 + (node.y - node.safeY) ^ 2 > 1e-4 then
+        if (node.x - node.safeX) ^ 2 + (node.y - node.safeY) ^ 2 > 1e-4 then
+            node._externalPush = true
+            if node.collidable and (not node.pinned) and (not node.snag) then
                 local nxPos, nyPos, blocked, bnx, bny, hitCol, pen, hitEdge = sweepNodeMove(
                     node.safeX, node.safeY, node.x, node.y, self.nodeRadius, colliders
                 )
@@ -2840,8 +3040,11 @@ function Cloth:update(dt, ctx)
     local maxStep = 28
     for _, node in ipairs(self.nodes) do
         if (not node.pinned) and (not node.snag) then
-            local vx = clamp((node.x - node.oldX) * damp, -maxStep, maxStep)
-            local vy = clamp((node.y - node.oldY) * damp, -maxStep, maxStep)
+            -- Apply airDrag in Verlet step only for free-air nodes not held or externally pulled
+            local stepDamp = ((not grabActive) and (not node._wasInContactBeforeStep) and (not node._externalPush))
+                and (damp * airFactor) or damp
+            local vx = clamp((node.x - node.oldX) * stepDamp, -maxStep, maxStep)
+            local vy = clamp((node.y - node.oldY) * stepDamp, -maxStep, maxStep)
             local prevX, prevY = node.x, node.y
             local nextX, nextY = prevX + vx, prevY + vy
             node.oldX = prevX
@@ -2861,10 +3064,6 @@ function Cloth:update(dt, ctx)
             end
         end
     end
-
-    local hand = ctx.hand
-    local canGrab = (ctx.canGrab ~= false)
-    local grabActive, grabX, grabY, grabGrip = self:acquireHandGrab(hand, canGrab)
 
     local subSteps = 1
     if grabActive and self.grabbedNode and (not self.grabbedNode.snag) and grabX and grabY then
@@ -2961,7 +3160,11 @@ function Cloth:update(dt, ctx)
         })
     end
 
-    self:finalizeContactsAndReactions(clamped, ctx.bodyMesh, nodeHits, segHits, colliders)
+    self:finalizeContactsAndReactions(clamped, ctx.bodyMesh, nodeHits, segHits, colliders, grabActive)
+
+    local clothHeldOrDragged = grabActive or self.hasMovingSnag
+    local maxSpeed = 0
+    local allStopped = true
 
     for _, node in ipairs(self.nodes) do
         if node.collidable and (not node.pinned) and (not node.snag) then
@@ -2974,9 +3177,57 @@ function Cloth:update(dt, ctx)
                 end
             end
         end
+
+        node.inContact = (node._contactThisFrame == true)
+        if node.pinned or node.snag then
+            node.vx = 0
+            node.vy = 0
+            node.isStopped = (not self.hasMovingSnag)
+            if self.hasMovingSnag and node.snag then
+                allStopped = false
+            end
+        else
+            -- Apply airDrag if node transitioned from surface contact to free air this frame
+            if (not clothHeldOrDragged) and (not node._externalPush) and (not node._contactThisFrame) and node._wasInContactBeforeStep and airFactor < 1.0 then
+                node.oldX = node.x - (node.x - node.oldX) * airFactor
+                node.oldY = node.y - (node.y - node.oldY) * airFactor
+            end
+
+            local vx = (node.x - node.oldX) / clamped
+            local vy = (node.y - node.oldY) / clamped
+            local speed = math.sqrt(vx * vx + vy * vy)
+            local moveSpeed = math.sqrt((node.x - node._frameStartX) ^ 2 + (node.y - node._frameStartY) ^ 2) / clamped
+
+            if (not clothHeldOrDragged) and (not node._externalPush) and (not node._activeCollisionPush)
+                and stopVel > 0 and speed <= stopVel and moveSpeed <= stopVel then
+                if not node._contactThisFrame then
+                    node.x = node._frameStartX
+                    node.y = node._frameStartY
+                end
+                node.oldX = node.x
+                node.oldY = node.y
+                node.vx = 0
+                node.vy = 0
+                node.isStopped = true
+            else
+                node.vx = vx
+                node.vy = vy
+                node.isStopped = (speed == 0)
+                if speed > maxSpeed then
+                    maxSpeed = speed
+                end
+                if speed > 0 then
+                    allStopped = false
+                end
+            end
+        end
+
         node.safeX = node.x
         node.safeY = node.y
     end
+
+    self.maxNodeSpeed = maxSpeed
+    self.atRest = (not clothHeldOrDragged) and allStopped
 end
 
 function Cloth.updateAll(cloths, dt, ctx)
@@ -3168,8 +3419,8 @@ function Cloth:draw(debugMode)
 
         local cx, cy = self:getCentroid()
         local shapeTag = self.shapeName and (" " .. tostring(self.shapeName)) or ""
-        local tag = string.format("%s%s [brk=%s snag=%d rot=%d]", self.id, shapeTag,
-            self.breakable and "SI" or "NO", self.snagCount, self.brokenCount)
+        local tag = string.format("%s%s [snag=%d rot=%d v=%.0f]", self.id, shapeTag,
+            self.snagCount, self.brokenCount, self.maxNodeSpeed or 0)
         love.graphics.setColor(0.05, 0.08, 0.12, 0.82)
         love.graphics.rectangle("fill", cx - 98, cy - 10, 196, 16, 4, 4)
         love.graphics.setColor(0.92, 0.96, 1.0, 0.95)
