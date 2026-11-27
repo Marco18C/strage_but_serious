@@ -46,7 +46,7 @@ return {
 
     -- Dinamica mas rigida y rompible al exceder su umbral de rasgado
     damping = 0.94,
-    stiffness = 0.91,
+    stiffness = 1000.91,
     elasticity = 0.30,
     iterations = 7,
     enableShear = true,
