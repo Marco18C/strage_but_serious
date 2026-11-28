@@ -24,12 +24,13 @@ return {
         " N N . . . . N N ",
         " N N . . . . N N ",
         " N N . . . . N N ", -- Fila 2: parte superior de mangas y base curva del escote
-        " C N N N N N N C ", -- Fila 3: mangas completas y zona pectoral
-        " C N N N N N N C ", -- Fila 4: axilas recortadas y laterales superiores del tronco
-        " C N N N N N N C ", -- Fila 5: laterales medios (cintura)
-        " S N N N N N N S ", -- Fila 6: laterales bajos
-        " S N N N N N N S ", -- Fila 7: esquinas del dobladillo con mayor probabilidad de snag
-        " . N N N N N N . ",
+        " S N N N N N N S ", -- Fila 3: mangas completas y zona pectoral
+        " X N N N N N N X ", -- Fila 4: axilas recortadas y laterales superiores del tronco
+        " X N N N N N N X ", -- Fila 5: laterales medios (cintura)
+        " X N N N N N N X ", -- Fila 6: laterales bajos
+        " . N N N N N N . ", -- Fila 7: esquinas del dobladillo con mayor probabilidad de snag
+        " . . . . . . . . ",
+        " . . . . . . . . ",
     },
 
     -- Dimensiones base antes de ajustar al BodyMesh (ajustadas para mantener proporciones)
@@ -39,8 +40,8 @@ return {
     -- Ajustes finos por nodo "(col,row)" en coordenadas base locales:
     -- Mitad izquierda (col 1) en espejo exacto respecto a la mitad derecha (col 8).
     nodeOffsets = {
-        ["1,1"] = { 20, 2 },   ["1,2"] = { 20, 1 },  ["1,3"] = { 20, 2 },  ["1,4"] = { 20, 2 }, ["2,10"] = {20, 3}, ["2,9"] = {20, 3},
-        ["8,1"] = { -20, 2 },  ["8,2"] = { -20, 1 }, ["8,3"] = { -20, 2 },  ["8,4"] = { -20, 2 }, ["7,10"] = {-20, 3}, ["7,9"] = {-10, 3},
+        ["1,1"] = { 20, 2 },   ["1,2"] = { 20, 1 },  ["1,3"] = { 20, 2 },  ["1,4"] = { 20, 2 }, ["2,9"] = {20, 3},-- ["2,10"] = {20, 3},
+        ["8,1"] = { -20, 2 },  ["8,2"] = { -20, 1 }, ["8,3"] = { -20, 2 },  ["8,4"] = { -20, 2 }, ["7,9"] = {-10, 3},-- ["7,10"] = {-20, 3},
     },
 
     -- Anclajes iniciales sobre el BodyMesh:

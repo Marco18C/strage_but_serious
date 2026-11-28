@@ -18,12 +18,12 @@ return {
 
     -- Silueta 7x6: boca superior estrecha y vuelo acampanado hacia la base
     layout = {
-        " . . A C A . . ", -- Fila 1: aro superior sujeto por dos anclajes 'A'
-        " . C C N C C . ", -- Fila 2: transicion del cuello
-        " . C N N N C . ", -- Fila 3: cuerpo superior acampanado
-        " C N N N N N C ", -- Fila 4: cuerpo medio amplio
-        " C N N N N N C ", -- Fila 5: cuerpo inferior amplio
-        " S C C C C C S ", -- Fila 6: borde inferior completo con esquinas snaggables
+        " . . S X S . . ", -- Fila 1: aro superior sujeto por dos anclajes 'A'
+        " . X C N C X . ", -- Fila 2: transicion del cuello
+        " . X N N N X . ", -- Fila 3: cuerpo superior acampanado
+        " . X N X N X . ", -- Fila 4: cuerpo medio amplio
+        " . X N N N X . ", -- Fila 5: cuerpo inferior amplio
+        " . C X X X C . ", -- Fila 6: borde inferior completo con esquinas snaggables
     },
 
     -- Dimensiones base y factor de ancho por fila para perfil tronco-conico real
@@ -46,11 +46,11 @@ return {
 
     -- Dinamica mas rigida y rompible al exceder su umbral de rasgado
     damping = 0.94,
-    stiffness = 1000.91,
-    elasticity = 0.30,
+    stiffness = .91,
+    elasticity = 20.30,
     iterations = 7,
     enableShear = true,
-    breakable = true,
+    breakable = false,
     tearThreshold = 1.74,
     maxStretchRatio = 1.74,
     snagEnabled = true,

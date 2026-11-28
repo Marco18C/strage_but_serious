@@ -479,9 +479,12 @@ local prenda = Cloth.new({
 
     -- Dinámica de malla (sin gravedad)
     damping = 0.95,            -- [0.80 .. 0.999]
-    airDrag = 2.2,             -- frenado en aire cuando el nodo no está apoyado ni agarrado (s⁻¹)
-    surfaceFriction = 8.5,     -- fricción adicional sobre superficies/colisionadores en contacto (s⁻¹)
+    airDrag = 2.2,             -- frenado en aire (lineal y rotacional) cuando no está apoyada ni agarrada (s⁻¹)
+    surfaceFriction = 8.5,     -- fricción en superficies/colisionadores (lineal y rotacional) (s⁻¹)
+    angularDrag = nil,         -- opcional: override del frenado rotacional en aire (si es nil hereda airDrag)
+    angularSurfaceFriction = nil, -- opcional: override de fricción rotacional en superficie (si es nil hereda surfaceFriction)
     stopThreshold = 8.0,       -- umbral de velocidad por debajo del cual el nodo corta exactamente a 0 (alias: minVelocity)
+    angularStopThreshold = nil,-- opcional: umbral angular (rad/s) de corte a 0 (si es nil se deriva de stopThreshold)
     stiffness = 0.88,          -- [0.10 .. 1.0]
     elasticity = 0.40,         -- [0.0 .. 1.0] (influye en acumulación de esfuerzo al soltar atoro)
     iterations = 6,            -- iteraciones acopladas del solver
@@ -653,16 +656,16 @@ Crea un archivo Lua en `assets/cloths/` (por ejemplo `assets/cloths/mi_prenda.lu
 
 Cada cadena dentro de `layout` representa una fila (de arriba hacia abajo) y cada símbolo no vacío representa una columna (de izquierda a derecha; los espacios entre caracteres son solo para legibilidad):
 
-| Símbolo | ¿Crea nodo? | Colisión | Atoro (`snag`) | Comportamiento especial |
-| --- | --- | --- | --- | --- |
-| `.` o `_` | **No** (`nil`) | — | — | Recorta la celda (hueco de escote, axila o contorno exterior). |
-| `#` | Sí | Hereda `defaultNodeCollision` | Hereda `defaultNodeSnaggable` | Nodo estándar. |
-| `C` | Sí | **Activa** (`true`) | Normal (`1.0x`) | Bordes y laterales colisionables. |
-| `N` | Sí | **Desactivada** (`false`) | Desactivada | Zona interior suave que reposa sobre el torso sin rebotar. |
-| `S` | Sí | **Activa** (`true`) | **Prioritaria (`2.0x`)** | Esquinas o dobladillos candidatos a atorarse. |
-| `X` | Sí | **Activa** (`true`) | Desactivada (`false`) | Colisiona y desliza sin engancharse nunca. |
-| `A` | Sí | **Activa** (`true`) | Normal | Genera un anclaje liberable automático (si no defines `drapeAnchors`). |
-| `P` | Sí | **Activa** (`true`) | Desactivada | Nodo fijado permanentemente en su posición inicial (`pinned = true`). |
+| Símbolo   | ¿Crea nodo?    | Colisión                      | Atoro (`snag`)                | Comportamiento especial                                                |
+| ---       |        ---     |              ---              |              ---              |                                ---                                     |
+| `.` o `_` | **No** (`nil`) |               —               |               —               | Recorta la celda (hueco de escote, axila o contorno exterior).         |
+| `#`       | Sí             | Hereda `defaultNodeCollision` | Hereda `defaultNodeSnaggable` | Nodo estándar.                                                         |
+| `C`       | Sí             | **Activa** (`true`)           | Normal (`1.0x`)               | Bordes y laterales colisionables.                                      |
+| `N`       | Sí             | **Desactivada** (`false`)     | Desactivada                   | Zona interior suave que reposa sobre el torso sin rebotar.             |
+| `S`       | Sí             | **Activa** (`true`)           | **Prioritaria (`2.0x`)**      | Esquinas o dobladillos candidatos a atorarse.                          |
+| `X`       | Sí             | **Activa** (`true`)           | Desactivada (`false`)         | Colisiona y desliza sin engancharse nunca.                             |
+| `A`       | Sí             | **Activa** (`true`)           | Normal                        | Genera un anclaje liberable automático (si no defines `drapeAnchors`). |
+| `P`       | Sí             | **Activa** (`true`)           | Desactivada                   | Nodo fijado permanentemente en su posición inicial (`pinned = true`).  |
 
 > [!NOTE]
 > Cuando una celda de `2x2` tiene exactamente **3 nodos activos y 1 recorte `.`**, [`Cloth:buildGrid`](src/motor/cloth.lua#L1681-L1739) crea automáticamente un triángulo de borde (`triLinks`) y un enlace diagonal (`kind = "border"`), logrando hombros inclinados, escotes curvos y paredes acampanadas sin escalones.

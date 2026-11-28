@@ -20,9 +20,9 @@ return {
 
     -- Silueta 8x11 simétrica: tirantes/hombros + escote + tronco + dobladillo
     layout = {
-        " C C N N N C C ", -- Fila 1: hombros exteriores (C) + anclajes de cuello (A)
+        " C X N N N X C ", -- Fila 1: hombros exteriores (C) + anclajes de cuello (A)
         " . . N N N . . ",
-        " . . . C . . . ",
+        " . . . S . . . ",
     },
 
     -- Dimensiones base antes de ajustar al BodyMesh (ajustadas para mantener proporciones)
