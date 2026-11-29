@@ -140,6 +140,65 @@ local function extractVariantAngle(texEntry, varEntry, explicitMap, key)
     return nil
 end
 
+local function extractPivotPairFromTable(tbl)
+    if type(tbl) ~= "table" then
+        return nil, nil
+    end
+    local px = tbl.pivotOffsetX ~= nil and tbl.pivotOffsetX or tbl.offsetX
+    local py = tbl.pivotOffsetY ~= nil and tbl.pivotOffsetY or tbl.offsetY
+    if type(tbl.pivotOffset) == "table" then
+        local sub = tbl.pivotOffset
+        if px == nil then
+            px = sub.pivotOffsetX ~= nil and sub.pivotOffsetX or (sub.offsetX ~= nil and sub.offsetX or (sub.x ~= nil and sub.x or sub[1]))
+        end
+        if py == nil then
+            py = sub.pivotOffsetY ~= nil and sub.pivotOffsetY or (sub.offsetY ~= nil and sub.offsetY or (sub.y ~= nil and sub.y or sub[2]))
+        end
+    end
+    if px == nil then
+        px = tbl.x ~= nil and tbl.x or tbl[1]
+    end
+    if py == nil then
+        py = tbl.y ~= nil and tbl.y or tbl[2]
+    end
+    return (type(px) == "number") and px or nil, (type(py) == "number") and py or nil
+end
+
+local function extractVariantPivot(texEntry, varEntry, explicitPivotMap, key, defaultX, defaultY)
+    local px, py = nil, nil
+    if type(explicitPivotMap) == "table" and type(explicitPivotMap[key]) == "table" then
+        local epx, epy = extractPivotPairFromTable(explicitPivotMap[key])
+        if epx ~= nil then px = epx end
+        if epy ~= nil then py = epy end
+    end
+    if type(varEntry) == "table" then
+        local vpx, vpy = extractPivotPairFromTable(varEntry)
+        if px == nil and vpx ~= nil then px = vpx end
+        if py == nil and vpy ~= nil then py = vpy end
+    end
+    if type(texEntry) == "table" then
+        local tpx, tpy = extractPivotPairFromTable(texEntry)
+        if px == nil and tpx ~= nil then px = tpx end
+        if py == nil and tpy ~= nil then py = tpy end
+    end
+    return {
+        x = px ~= nil and px or (defaultX or 0),
+        y = py ~= nil and py or (defaultY or 0)
+    }
+end
+
+local function clonePivotMap(map)
+    local out = {}
+    for _, vKey in ipairs(POSE_VARIANT_ORDER) do
+        local p = map and map[vKey] or nil
+        out[vKey] = {
+            pivotOffsetX = (p and p.x) or 0,
+            pivotOffsetY = (p and p.y) or 0
+        }
+    end
+    return out
+end
+
 local function resolveSegment(limb, segRef)
     if not limb or not limb.segments then
         return nil, nil
@@ -371,6 +430,9 @@ function Limb.new(opts)
         local tex = def.textures or {}
         local variantsDef = def.variants or {}
         local explicitAngles = def.variantAngles or def.poseAngles or def.variantRotations or {}
+        local explicitPivots = def.variantPivotOffsets or def.posePivotOffsets or def.variantPivots or {}
+        local defOffX = def.offsetX or 0
+        local defOffY = def.offsetY or 0
         local prefix = self.id .. "_seg" .. tostring(idx)
 
         local segTextures = {
@@ -393,6 +455,13 @@ function Limb.new(opts)
             side   = explicitSide   ~= nil and explicitSide   or clamp(rest + 0.82, minA, maxA)
         }
 
+        local variantPivotOffsets = {
+            single = extractVariantPivot(tex.single, variantsDef.single, explicitPivots, "single", defOffX, defOffY),
+            front  = extractVariantPivot(tex.front,  variantsDef.front,  explicitPivots, "front",  defOffX, defOffY),
+            angled = extractVariantPivot(tex.angled, variantsDef.angled, explicitPivots, "angled", defOffX, defOffY),
+            side   = extractVariantPivot(tex.side,   variantsDef.side,   explicitPivots, "side",   defOffX, defOffY)
+        }
+
         for _, vKey in ipairs(POSE_VARIANT_ORDER) do
             local va = variantAngles[vKey]
             if va < minA then minA = va end
@@ -402,6 +471,7 @@ function Limb.new(opts)
         local initVariant = normalizePoseVariant(def.initialVariant or def.poseVariant)
             or (self.multiTextureEnabled and "front" or "single")
         local initAngle = variantAngles[initVariant] or rest
+        local initPivot = variantPivotOffsets[initVariant] or { x = defOffX, y = defOffY }
         local initActiveVariant = self.multiTextureEnabled and initVariant or "single"
 
         local limbHbDefaults = opts.endHitboxes or opts.endHitboxConfig or nil
@@ -444,8 +514,8 @@ function Limb.new(opts)
             angularVel = 0,
             prevAngularVel = 0,
             inertiaCoupling = def.inertiaCoupling or 0.42,
-            offsetX = def.offsetX or 0,
-            offsetY = def.offsetY or 0,
+            offsetX = initPivot.x,
+            offsetY = initPivot.y,
             pivotOffsetX = def.pivotOffsetX or 0,
             pivotOffsetY = def.pivotOffsetY or 0,
             localOffset = (def.localOffset ~= false),
@@ -493,6 +563,7 @@ function Limb.new(opts)
             }),
             textures = segTextures,
             variantAngles = variantAngles,
+            variantPivotOffsets = variantPivotOffsets,
             poseVariant = initVariant,
             poseTransition = nil,
             activeVariant = initActiveVariant,
@@ -712,6 +783,7 @@ function Limb:setSegmentVariantConfig(segRef, variant, configOrAngle)
             if ang == nil then
                 ang = configOrAngle.rotation
             end
+            local needSync = false
             if type(ang) == "number" then
                 seg.variantAngles[key] = ang
                 ensureAngleBounds(seg, ang)
@@ -720,11 +792,25 @@ function Limb:setSegmentVariantConfig(segRef, variant, configOrAngle)
                         seg.angleSpring.value = ang
                         seg.angleSpring.target = ang
                         seg.angleSpring.velocity = 0
-                        self:syncKinematicsOnly(false)
+                        needSync = true
                     else
                         seg.angleSpring:setTarget(ang)
                     end
                 end
+            end
+            local pvx, pvy = extractPivotPairFromTable(configOrAngle)
+            if pvx ~= nil or pvy ~= nil then
+                local slot = seg.variantPivotOffsets[key]
+                if pvx ~= nil then slot.x = pvx end
+                if pvy ~= nil then slot.y = pvy end
+                if seg.poseVariant == key and not seg.poseTransition then
+                    seg.offsetX = slot.x
+                    seg.offsetY = slot.y
+                    needSync = true
+                end
+            end
+            if needSync then
+                self:syncKinematicsOnly(true)
             end
         end
         refreshSegmentVisualState(self, seg)
@@ -745,6 +831,60 @@ function Limb:setSegmentVariantAngles(segRef, angleMap)
     return self
 end
 
+function Limb:setSegmentVariantPivotOffset(segRef, variant, pox, poy)
+    local seg = resolveSegment(self, segRef)
+    if not seg then
+        return self
+    end
+    if type(variant) == "table" and pox == nil and poy == nil then
+        for k, v in pairs(variant) do
+            self:setSegmentVariantPivotOffset(segRef, k, v)
+        end
+        return self
+    end
+    local norm = normalizePoseVariant(variant)
+    if not norm then
+        return self
+    end
+    local slot = seg.variantPivotOffsets[norm]
+    if type(pox) == "table" and poy == nil then
+        local px, py = extractPivotPairFromTable(pox)
+        if px ~= nil then slot.x = px end
+        if py ~= nil then slot.y = py end
+    else
+        if type(pox) == "number" then slot.x = pox end
+        if type(poy) == "number" then slot.y = poy end
+    end
+    if seg.poseVariant == norm and not seg.poseTransition then
+        seg.offsetX = slot.x
+        seg.offsetY = slot.y
+        self:syncKinematicsOnly(true)
+    end
+    return self
+end
+
+function Limb:setSegmentVariantPivotOffsets(segRef, pivotMap)
+    if type(pivotMap) ~= "table" then
+        return self
+    end
+    for k, v in pairs(pivotMap) do
+        if type(v) == "table" then
+            self:setSegmentVariantPivotOffset(segRef, k, v)
+        end
+    end
+    return self
+end
+
+function Limb:getSegmentVariantPivotOffset(segRef, variant)
+    local seg = resolveSegment(self, segRef)
+    local norm = normalizePoseVariant(variant)
+    if not seg or not norm then
+        return nil, nil
+    end
+    local slot = seg.variantPivotOffsets[norm]
+    return (slot and slot.x) or 0, (slot and slot.y) or 0
+end
+
 function Limb:getSegmentVariantAngle(segRef, variant)
     local seg = resolveSegment(self, segRef)
     local norm = normalizePoseVariant(variant)
@@ -761,29 +901,39 @@ function Limb:getSegmentVariantConfig(segRef, variant)
     end
     if variant == nil then
         local out = {
-            smear = { variant = "smear", texture = seg.textures.smear, angle = nil }
+            smear = { variant = "smear", texture = seg.textures.smear, angle = nil, rotation = nil, pivotOffsetX = nil, pivotOffsetY = nil }
         }
         for _, vKey in ipairs(POSE_VARIANT_ORDER) do
+            local pv = seg.variantPivotOffsets[vKey]
+            local ang = seg.variantAngles[vKey]
             out[vKey] = {
                 variant = vKey,
                 texture = seg.textures[vKey],
-                angle = seg.variantAngles[vKey]
+                angle = ang,
+                rotation = ang,
+                pivotOffsetX = (pv and pv.x) or 0,
+                pivotOffsetY = (pv and pv.y) or 0
             }
         end
         return out
     end
     local key = type(variant) == "string" and string.lower(variant) or nil
     if key == "smear" then
-        return { variant = "smear", texture = seg.textures.smear, angle = nil }
+        return { variant = "smear", texture = seg.textures.smear, angle = nil, rotation = nil, pivotOffsetX = nil, pivotOffsetY = nil }
     end
     local norm = normalizePoseVariant(key)
     if not norm then
         return nil
     end
+    local pv = seg.variantPivotOffsets[norm]
+    local ang = seg.variantAngles[norm]
     return {
         variant = norm,
         texture = seg.textures[norm],
-        angle = seg.variantAngles[norm]
+        angle = ang,
+        rotation = ang,
+        pivotOffsetX = (pv and pv.x) or 0,
+        pivotOffsetY = (pv and pv.y) or 0
     }
 end
 
@@ -799,6 +949,7 @@ function Limb:setSegmentPoseVariant(segRef, variant, transitionConfig)
     end
 
     local overrideAngle = nil
+    local overridePox, overridePoy = nil, nil
     local duration = self.defaultTransitionDuration or self.smearDuration or 0.16
     local easing = "smoothstep"
     local useSmear = true
@@ -819,12 +970,27 @@ function Limb:setSegmentPoseVariant(segRef, variant, transitionConfig)
         if overrideAngle == nil then
             overrideAngle = transitionConfig.rotation
         end
+        overridePox = transitionConfig.pivotOffsetX ~= nil and transitionConfig.pivotOffsetX or transitionConfig.offsetX
+        overridePoy = transitionConfig.pivotOffsetY ~= nil and transitionConfig.pivotOffsetY or transitionConfig.offsetY
+        if type(transitionConfig.pivotOffset) == "table" then
+            local sub = transitionConfig.pivotOffset
+            if overridePox == nil then
+                overridePox = sub.pivotOffsetX ~= nil and sub.pivotOffsetX or (sub.offsetX ~= nil and sub.offsetX or (sub.x ~= nil and sub.x or sub[1]))
+            end
+            if overridePoy == nil then
+                overridePoy = sub.pivotOffsetY ~= nil and sub.pivotOffsetY or (sub.offsetY ~= nil and sub.offsetY or (sub.y ~= nil and sub.y or sub[2]))
+            end
+        end
     end
 
     local targetAngle = (type(overrideAngle) == "number") and overrideAngle
         or seg.variantAngles[norm]
         or seg.restAngle
     ensureAngleBounds(seg, targetAngle)
+
+    local variantPv = seg.variantPivotOffsets and seg.variantPivotOffsets[norm] or nil
+    local targetPivotX = (type(overridePox) == "number") and overridePox or ((variantPv and variantPv.x) or 0)
+    local targetPivotY = (type(overridePoy) == "number") and overridePoy or ((variantPv and variantPv.y) or 0)
 
     if duration <= 0 then
         seg.poseTransition = nil
@@ -834,9 +1000,11 @@ function Limb:setSegmentPoseVariant(segRef, variant, transitionConfig)
         seg.angleSpring.value = targetAngle
         seg.angleSpring.target = targetAngle
         seg.angleSpring.velocity = 0
+        seg.offsetX = targetPivotX
+        seg.offsetY = targetPivotY
         refreshSegmentVisualState(self, seg)
         self:syncKinematicsOnly(false)
-        return true, seg.activeVariant, targetAngle
+        return true, seg.activeVariant, targetAngle, targetPivotX, targetPivotY
     end
 
     local startAngle = seg.angleSpring:getValue()
@@ -844,6 +1012,10 @@ function Limb:setSegmentPoseVariant(segRef, variant, transitionConfig)
     seg.poseTransition = {
         fromAngle = startAngle,
         toAngle = targetAngle,
+        fromPivotX = seg.offsetX or 0,
+        fromPivotY = seg.offsetY or 0,
+        toPivotX = targetPivotX,
+        toPivotY = targetPivotY,
         fromVariant = seg.poseVariant or "front",
         toVariant = norm,
         elapsed = 0,
@@ -863,7 +1035,7 @@ function Limb:setSegmentPoseVariant(segRef, variant, transitionConfig)
         seg.shaderSmear = 0
         refreshSegmentVisualState(self, seg)
     end
-    return true, seg.activeVariant, targetAngle
+    return true, seg.activeVariant, targetAngle, targetPivotX, targetPivotY
 end
 
 function Limb:isTransitioning(segRef)
@@ -990,6 +1162,7 @@ function Limb:getSegmentState(segIdx)
             angled = seg.variantAngles.angled,
             side = seg.variantAngles.side
         },
+        variantPivotOffsets = clonePivotMap(seg.variantPivotOffsets),
         transitioning = (tr ~= nil),
         transitionProgress = trProgress,
         activeVariant = seg.activeVariant,
@@ -1259,11 +1432,15 @@ function Limb:update(dt, entity, bodyMesh)
             seg.angleSpring.value = jAngle
             seg.angleSpring.target = tr.toAngle
             seg.angleSpring.velocity = 0
+            seg.offsetX = tr.fromPivotX + (tr.toPivotX - tr.fromPivotX) * easedT
+            seg.offsetY = tr.fromPivotY + (tr.toPivotY - tr.fromPivotY) * easedT
 
             if tr.elapsed + 1e-6 >= tr.duration then
                 jAngle = tr.toAngle
                 seg.angleSpring.value = tr.toAngle
                 seg.angleSpring.target = tr.toAngle
+                seg.offsetX = tr.toPivotX
+                seg.offsetY = tr.toPivotY
                 seg.poseVariant = tr.toVariant
                 seg.poseTransition = nil
                 seg.smearTimer = 0
