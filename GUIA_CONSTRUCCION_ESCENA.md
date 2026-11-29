@@ -403,24 +403,12 @@ local limb = Limb.new({
             sideBScale = 0.80,    -- asimetría lado B
             massK = 140, massDamping = 7.0, maxMassOffset = 22,
             massSensitivity = 0.14,    -- sensibilidad de las masas laterales a la velocidad del segmento
-            textures = {          -- claves opcionales para PNGs en assets/sprites/
-                single = "arm_single",
-                front  = "arm_front",
-                angled = "arm_angled",
-                side   = "arm_side",
-                smear  = "arm_smear" -- exclusivo para transiciones activas de variante
-            },
-            variantAngles = {     -- rotación asociada a cada variante
-                single = math.pi * 0.64,
-                front  = math.pi * 0.64,
-                angled = math.pi * 0.82,
-                side   = math.pi * 1.05
-            },
-            variantPivotOffsets = { -- offset de pivote propio por variante (por defecto 0, 0)
-                single = { pivotOffsetX = 0,  pivotOffsetY = 0 },
-                front  = { pivotOffsetX = -4, pivotOffsetY = -8 },
-                angled = { pivotOffsetX = 6,  pivotOffsetY = -6 },
-                side   = { pivotOffsetX = 12, pivotOffsetY = -12 }
+            textures = {          -- tabla unificada por variante: textura + rotación + offsets de pivote/hitbox
+                single = { texture = "arm_single", rotation = math.pi * 0.64, pivotOffsetX = 0,  pivotOffsetY = 0,   pivotOffX = 0, pivotOffY = 0 },
+                front  = { texture = "arm_front",  rotation = math.pi * 0.64, pivotOffsetX = -4, pivotOffsetY = -8,  pivotOffX = 2, pivotOffY = -4, endHitboxes = { start = { radiusOffset = 2 } } },
+                angled = { texture = "arm_angled", rotation = math.pi * 0.82, pivotOffsetX = 6,  pivotOffsetY = -6,  pivotOffX = -6, pivotOffY = 3, endHitboxes = { ["end"] = { localOffsetX = 4, radiusOffset = 3 } } },
+                side   = { texture = "arm_side",   rotation = math.pi * 1.05, pivotOffsetX = 12, pivotOffsetY = -12, pivotOffX = -10, pivotOffY = -6 },
+                smear  = { texture = "arm_smear" } -- exclusivo para transiciones activas de variante
             }
         },
         {
@@ -456,8 +444,8 @@ local limb = Limb.new({
 | `pivotOffsetX`, `pivotOffsetY` | `0`, `0` | Desplaza el pivote de salida (`endPivotX, endPivotY`) desde la punta del segmento hacia el siguiente segmento de la cadena, ideal para calibrar encajes de hombros, codos, caderas o rodillas. |
 | `localOffset` | `true` | Si es `true`, `offsetX/Y` y `pivotOffsetX/Y` se expresan en el marco local rotado con el hueso padre/segmento; si es `false`, se aplican en coordenadas absolutas de mundo XY. |
 | `endHitboxes` | `{ start = {...}, ["end"] = {...} }` | Configura por cada extremo circular (`start`/`base` y `end`/`tip`) los offsets locales rotados con el hueso (`localOffsetX`, `localOffsetY`), offsets globales en escena (`worldOffsetX`, `worldOffsetY`), desplazamiento de tamaño (`radiusOffset`, limitado para que el radio efectivo `math.max(0, baseRadius + radiusOffset)` nunca sea negativo) y opcionalmente `baseRadius`. |
-| `variantAngles` | `{ single=rest, front=rest, ... }` | Rotación asociada a cada variante (`single`, `front`, `angled`, `side`) en el segmento; también puede definirse en tablas dentro de `textures.<var> = { texture = ..., angle = ... }` o `variants.<var>`. |
-| `variantPivotOffsets` | `{ single={0,0}, ... }` | Offset respecto al pivote al que está sujeto este segmento (`offsetX`, `offsetY` sobre `jointInX, jointInY`) para cada variante de textura (`single`, `front`, `angled`, `side`), sin alterar el pivote de salida (`pivotOffsetX/Y`) que sostiene al segmento hijo. También puede indicarse dentro de `textures.<var>` o `variants.<var>`. Por defecto usa `{0, 0}` (o el `offsetX/Y` base si existe). |
+| `textures.<var>` | `{ texture=..., rotation=..., ... }` | Tabla unificada por variante (`single`, `front`, `angled`, `side`, `smear`) que agrupa: clave de textura (`texture`), rotación asociada (`rotation`/`angle`), offset de anclaje dependiente del segmento/hueso (`pivotOffsetX`, `pivotOffsetY`), offset de posición **global** del propio pivote en coordenadas XY de escena (`pivotOffX`, `pivotOffY`) y offsets de posición/tamaño de la hitbox circular en extremos según la animación (`endHitboxes = { start = {...}, ["end"] = {...} }`). |
+| `variantAngles` / `variantPivotOffsets` / `variantWorldPivotOffsets` / `variantEndHitboxes` | `{...}` | Alias alternativos opcionales a nivel de segmento (se recomienda compactar todo en `textures.<var>`). |
 | `inertiaCoupling` | `0.42` | Factor de par inercial inducido sobre el resorte angular cuando se mueve el ancla de la extremidad. |
 | `massSensitivity` | `0.14` | Intensidad con la que la velocidad lineal y angular del segmento excita las masas blandas laterales (`sideASpring` / `sideBSpring`). |
 
@@ -467,9 +455,9 @@ Métodos en tiempo real:
 - `limb:setSegmentOffset(segIdx, ox, oy, localOffset)`: actualiza `offsetX`, `offsetY` (y opcionalmente `localOffset`) en caliente y resincroniza la cinemática sin picos falsos de velocidad.
 - `limb:setSegmentPivotOffset(segIdx, pox, poy, localOffset)`: actualiza `pivotOffsetX`, `pivotOffsetY` en caliente propagando el cambio a los segmentos siguientes.
 - `limb:setSegmentLocalOffset(segIdx, isLocal)`: alterna entre modo local (`true`) y mundo (`false`) para un segmento.
-- `limb:getSegmentOffset(segIdx)`: devuelve `offsetX, offsetY, localOffset, pivotOffsetX, pivotOffsetY` (y `limb:getSegmentState(segIdx)` incluye además `jointInX/Y` y `endPivotX/Y`).
-- `limb:setSegmentVariantConfig(segRef, variant, cfgOrAngle)` / `limb:setSegmentVariantAngles(segRef, map)` / `limb:setSegmentVariantPivotOffset(segRef, variant, pox, poy)` / `limb:getSegmentVariantPivotOffset(segRef, variant)`: configura o consulta en caliente textura, rotación (`angle`/`rotation`) y offset respecto al pivote de anclaje (`pivotOffsetX`/`pivotOffsetY` o `offsetX`/`offsetY`) de `"single"`, `"front"`, `"angled"` o `"side"`.
-- `limb:setSegmentPoseVariant(segRef, variant, transitionConfig)` (o `Limb.setSegmentPoseVariant(limb, segRef, variant, transitionConfig)`): inicia el cambio hacia la variante `"single"`, `"front"`, `"angled"` o `"side"` tomando tanto su rotación como su offset de pivote de anclaje configurados (`offsetX/Y`, manteniendo intacto el `pivotOffsetX/Y` distal que sostiene al segmento siguiente; también permite sobrescribir puntualmente ángulo u offset en `transitionConfig`). Si `duration > 0`, interpola rotación y offset de anclaje mostrando `smear` **únicamente** durante el trayecto mientras actualiza en vivo cadena hija, hitboxes, carne y tela; al terminar (o de inmediato si `duration == 0`) desactiva `smear`, aplica la textura definitiva y fija rotación y offset destino.
+- `limb:getSegmentOffset(segIdx)`: devuelve `offsetX, offsetY, localOffset, pivotOffsetX, pivotOffsetY` (y `limb:getSegmentState(segIdx)` incluye además `jointInX/Y`, `endPivotX/Y`, `pivotOffX/Y` y `activeVariantEndHitboxes`).
+- `limb:setSegmentVariantConfig(segRef, variant, cfgOrAngle)` / `limb:setSegmentVariantPivotOffset(...)` / `limb:setSegmentVariantWorldPivotOffset(...)` / `limb:setSegmentVariantEndHitboxConfig(...)`: configura en caliente textura, rotación, `pivotOffsetX/Y`, `pivotOffX/Y` global o `endHitboxes` de `"single"`, `"front"`, `"angled"` o `"side"`.
+- `limb:setSegmentPoseVariant(segRef, variant, transitionConfig)` (o `Limb.setSegmentPoseVariant(limb, segRef, variant, transitionConfig)`): inicia el cambio hacia `"single"`, `"front"`, `"angled"` o `"side"` aplicando e interpolando conjuntamente su rotación, `pivotOffsetX/Y`, `pivotOffX/Y` global y `endHitboxes` de animación. Si `duration > 0`, muestra `smear` **únicamente** durante el trayecto mientras actualiza cadena hija, hitboxes, carne y tela; al terminar (o de inmediato si `duration == 0`) desactiva `smear` y deja aplicada la textura y pose destino.
 - `limb:isTransitioning(segRef)` / `limb:isSmearActive(segRef)`: consultan si hay una transición activa o si `smear` está visible exclusivamente por una transición en curso (movimientos rápidos, impulsos o `swingBurst` **nunca** activan `smear`).
 - `limb:setMultiTextureEnabled(bool)`: conmuta entre variantes de pose (`front`, `angled`, `side`) y textura única (`single`).
 - `limb:setSegmentAsymmetry(segIdx, sideAScale, sideBScale)`: ajusta volumen asimétrico en caliente.

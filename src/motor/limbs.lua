@@ -199,6 +199,178 @@ local function clonePivotMap(map)
     return out
 end
 
+local function extractWorldPivotPairFromTable(tbl)
+    if type(tbl) ~= "table" then
+        return nil, nil
+    end
+    local wx = tbl.pivotOffX ~= nil and tbl.pivotOffX or tbl.worldPivotOffX
+    local wy = tbl.pivotOffY ~= nil and tbl.pivotOffY or tbl.worldPivotOffY
+    if type(tbl.pivotOff) == "table" then
+        local sub = tbl.pivotOff
+        if wx == nil then
+            wx = sub.pivotOffX ~= nil and sub.pivotOffX or (sub.x ~= nil and sub.x or sub[1])
+        end
+        if wy == nil then
+            wy = sub.pivotOffY ~= nil and sub.pivotOffY or (sub.y ~= nil and sub.y or sub[2])
+        end
+    end
+    return (type(wx) == "number") and wx or nil, (type(wy) == "number") and wy or nil
+end
+
+local function extractVariantWorldPivot(texEntry, varEntry, explicitMap, key, defaultX, defaultY)
+    local wx, wy = nil, nil
+    if type(explicitMap) == "table" and type(explicitMap[key]) == "table" then
+        local ex, ey = extractWorldPivotPairFromTable(explicitMap[key])
+        if ex == nil and type(explicitMap[key].x) == "number" then ex = explicitMap[key].x end
+        if ey == nil and type(explicitMap[key].y) == "number" then ey = explicitMap[key].y end
+        if ex ~= nil then wx = ex end
+        if ey ~= nil then wy = ey end
+    end
+    if type(varEntry) == "table" then
+        local vx, vy = extractWorldPivotPairFromTable(varEntry)
+        if wx == nil and vx ~= nil then wx = vx end
+        if wy == nil and vy ~= nil then wy = vy end
+    end
+    if type(texEntry) == "table" then
+        local tx, ty = extractWorldPivotPairFromTable(texEntry)
+        if wx == nil and tx ~= nil then wx = tx end
+        if wy == nil and ty ~= nil then wy = ty end
+    end
+    return {
+        x = wx ~= nil and wx or (defaultX or 0),
+        y = wy ~= nil and wy or (defaultY or 0)
+    }
+end
+
+local function cloneWorldPivotMap(map)
+    local out = {}
+    for _, vKey in ipairs(POSE_VARIANT_ORDER) do
+        local p = map and map[vKey] or nil
+        out[vKey] = {
+            pivotOffX = (p and p.x) or 0,
+            pivotOffY = (p and p.y) or 0
+        }
+    end
+    return out
+end
+
+local function makeVariantHitboxOffset(raw)
+    raw = type(raw) == "table" and raw or {}
+    return {
+        localOffsetX = type(raw.localOffsetX) == "number" and raw.localOffsetX or 0,
+        localOffsetY = type(raw.localOffsetY) == "number" and raw.localOffsetY or 0,
+        worldOffsetX = type(raw.worldOffsetX) == "number" and raw.worldOffsetX or 0,
+        worldOffsetY = type(raw.worldOffsetY) == "number" and raw.worldOffsetY or 0,
+        radiusOffset = type(raw.radiusOffset) == "number" and raw.radiusOffset or 0
+    }
+end
+
+local function cloneVariantHitboxOffset(src)
+    return {
+        localOffsetX = (src and src.localOffsetX) or 0,
+        localOffsetY = (src and src.localOffsetY) or 0,
+        worldOffsetX = (src and src.worldOffsetX) or 0,
+        worldOffsetY = (src and src.worldOffsetY) or 0,
+        radiusOffset = (src and src.radiusOffset) or 0
+    }
+end
+
+local function applyVariantHitboxPatch(target, patch)
+    if not target or type(patch) ~= "table" then
+        return
+    end
+    if type(patch.localOffsetX) == "number" then target.localOffsetX = patch.localOffsetX end
+    if type(patch.localOffsetY) == "number" then target.localOffsetY = patch.localOffsetY end
+    if type(patch.worldOffsetX) == "number" then target.worldOffsetX = patch.worldOffsetX end
+    if type(patch.worldOffsetY) == "number" then target.worldOffsetY = patch.worldOffsetY end
+    if type(patch.radiusOffset) == "number" then target.radiusOffset = patch.radiusOffset end
+end
+
+local function lerpVariantHitboxOffset(dst, a, b, t)
+    local ax = (a and a.localOffsetX) or 0
+    local ay = (a and a.localOffsetY) or 0
+    local awx = (a and a.worldOffsetX) or 0
+    local awy = (a and a.worldOffsetY) or 0
+    local ar = (a and a.radiusOffset) or 0
+    local bx = (b and b.localOffsetX) or 0
+    local by = (b and b.localOffsetY) or 0
+    local bwx = (b and b.worldOffsetX) or 0
+    local bwy = (b and b.worldOffsetY) or 0
+    local br = (b and b.radiusOffset) or 0
+    dst.localOffsetX = ax + (bx - ax) * t
+    dst.localOffsetY = ay + (by - ay) * t
+    dst.worldOffsetX = awx + (bwx - awx) * t
+    dst.worldOffsetY = awy + (bwy - awy) * t
+    dst.radiusOffset = ar + (br - ar) * t
+end
+
+local function patchVariantEndHitboxesFromRaw(targetPair, rawContainer)
+    if not targetPair or type(rawContainer) ~= "table" then
+        return
+    end
+    local hbMap = rawContainer.endHitboxes or rawContainer.hitboxOffsets or rawContainer.endHitboxOffsets
+    if type(hbMap) == "table" then
+        local bothPatch = hbMap.both or hbMap.all
+        if type(bothPatch) == "table" then
+            applyVariantHitboxPatch(targetPair.start, bothPatch)
+            applyVariantHitboxPatch(targetPair["end"], bothPatch)
+        end
+        local sPatch = hbMap.start or hbMap.base or hbMap.begin or hbMap.origin or hbMap.a or hbMap[1]
+        if type(sPatch) == "table" then
+            applyVariantHitboxPatch(targetPair.start, sPatch)
+        end
+        local ePatch = hbMap["end"] or hbMap.tip or hbMap.pivot or hbMap.final or hbMap.b or hbMap[2]
+        if type(ePatch) == "table" then
+            applyVariantHitboxPatch(targetPair["end"], ePatch)
+        end
+    end
+    local sDirect = rawContainer.startHitbox or rawContainer.hitboxStart
+    if type(sDirect) == "table" then
+        applyVariantHitboxPatch(targetPair.start, sDirect)
+    end
+    local eDirect = rawContainer.endHitbox or rawContainer.hitboxEnd
+    if type(eDirect) == "table" then
+        applyVariantHitboxPatch(targetPair["end"], eDirect)
+    end
+end
+
+local function extractVariantEndHitboxes(texEntry, varEntry, explicitMap, key)
+    local pair = {
+        start = makeVariantHitboxOffset(nil),
+        ["end"] = makeVariantHitboxOffset(nil)
+    }
+    if type(texEntry) == "table" then
+        patchVariantEndHitboxesFromRaw(pair, texEntry)
+    end
+    if type(varEntry) == "table" then
+        patchVariantEndHitboxesFromRaw(pair, varEntry)
+    end
+    if type(explicitMap) == "table" and type(explicitMap[key]) == "table" then
+        local entry = explicitMap[key]
+        if entry.start or entry["end"] or entry.both or entry.all or entry.base or entry.tip then
+            patchVariantEndHitboxesFromRaw(pair, { endHitboxes = entry })
+        else
+            patchVariantEndHitboxesFromRaw(pair, entry)
+        end
+    end
+    return pair
+end
+
+local function cloneVariantEndHitboxesPair(pair)
+    return {
+        start = cloneVariantHitboxOffset(pair and pair.start),
+        ["end"] = cloneVariantHitboxOffset(pair and pair["end"])
+    }
+end
+
+local function cloneVariantEndHitboxesMap(map)
+    local out = {}
+    for _, vKey in ipairs(POSE_VARIANT_ORDER) do
+        out[vKey] = cloneVariantEndHitboxesPair(map and map[vKey])
+    end
+    return out
+end
+
 local function resolveSegment(limb, segRef)
     if not limb or not limb.segments then
         return nil, nil
@@ -317,11 +489,12 @@ local function resolveEndHitbox(limb, seg, segIdx, endKey)
     local bx = (key == "start") and seg.x0 or seg.x1
     local by = (key == "start") and seg.y0 or seg.y1
     local cfg = seg.endHitboxes and seg.endHitboxes[key] or nil
-    local lox = (cfg and cfg.localOffsetX) or 0
-    local loy = (cfg and cfg.localOffsetY) or 0
-    local wox = (cfg and cfg.worldOffsetX) or 0
-    local woy = (cfg and cfg.worldOffsetY) or 0
-    local rOff = (cfg and cfg.radiusOffset) or 0
+    local animCfg = seg.activeVariantEndHitboxes and seg.activeVariantEndHitboxes[key] or nil
+    local lox = ((cfg and cfg.localOffsetX) or 0) + ((animCfg and animCfg.localOffsetX) or 0)
+    local loy = ((cfg and cfg.localOffsetY) or 0) + ((animCfg and animCfg.localOffsetY) or 0)
+    local wox = ((cfg and cfg.worldOffsetX) or 0) + ((animCfg and animCfg.worldOffsetX) or 0)
+    local woy = ((cfg and cfg.worldOffsetY) or 0) + ((animCfg and animCfg.worldOffsetY) or 0)
+    local rOff = ((cfg and cfg.radiusOffset) or 0) + ((animCfg and animCfg.radiusOffset) or 0)
     local rotX, rotY = applySegmentOffset(lox, loy, seg.worldAngle, true)
     local baseR = (cfg and cfg.baseRadius ~= nil) and math.max(0, cfg.baseRadius) or resolveSegmentBaseRadius(seg)
     local effR = math.max(0, baseR + rOff)
@@ -431,8 +604,12 @@ function Limb.new(opts)
         local variantsDef = def.variants or {}
         local explicitAngles = def.variantAngles or def.poseAngles or def.variantRotations or {}
         local explicitPivots = def.variantPivotOffsets or def.posePivotOffsets or def.variantPivots or {}
+        local explicitWorldPivots = def.variantWorldPivotOffsets or def.variantPivotOffs or {}
+        local explicitVariantHitboxes = def.variantEndHitboxes or def.variantHitboxOffsets or {}
         local defOffX = def.offsetX or 0
         local defOffY = def.offsetY or 0
+        local defWox = def.pivotOffX or 0
+        local defWoy = def.pivotOffY or 0
         local prefix = self.id .. "_seg" .. tostring(idx)
 
         local segTextures = {
@@ -462,6 +639,20 @@ function Limb.new(opts)
             side   = extractVariantPivot(tex.side,   variantsDef.side,   explicitPivots, "side",   defOffX, defOffY)
         }
 
+        local variantWorldPivotOffsets = {
+            single = extractVariantWorldPivot(tex.single, variantsDef.single, explicitWorldPivots, "single", defWox, defWoy),
+            front  = extractVariantWorldPivot(tex.front,  variantsDef.front,  explicitWorldPivots, "front",  defWox, defWoy),
+            angled = extractVariantWorldPivot(tex.angled, variantsDef.angled, explicitWorldPivots, "angled", defWox, defWoy),
+            side   = extractVariantWorldPivot(tex.side,   variantsDef.side,   explicitWorldPivots, "side",   defWox, defWoy)
+        }
+
+        local variantEndHitboxes = {
+            single = extractVariantEndHitboxes(tex.single, variantsDef.single, explicitVariantHitboxes, "single"),
+            front  = extractVariantEndHitboxes(tex.front,  variantsDef.front,  explicitVariantHitboxes, "front"),
+            angled = extractVariantEndHitboxes(tex.angled, variantsDef.angled, explicitVariantHitboxes, "angled"),
+            side   = extractVariantEndHitboxes(tex.side,   variantsDef.side,   explicitVariantHitboxes, "side")
+        }
+
         for _, vKey in ipairs(POSE_VARIANT_ORDER) do
             local va = variantAngles[vKey]
             if va < minA then minA = va end
@@ -472,6 +663,8 @@ function Limb.new(opts)
             or (self.multiTextureEnabled and "front" or "single")
         local initAngle = variantAngles[initVariant] or rest
         local initPivot = variantPivotOffsets[initVariant] or { x = defOffX, y = defOffY }
+        local initWorldPivot = variantWorldPivotOffsets[initVariant] or { x = defWox, y = defWoy }
+        local initVariantHb = variantEndHitboxes[initVariant] or cloneVariantEndHitboxesPair(nil)
         local initActiveVariant = self.multiTextureEnabled and initVariant or "single"
 
         local limbHbDefaults = opts.endHitboxes or opts.endHitboxConfig or nil
@@ -516,6 +709,8 @@ function Limb.new(opts)
             inertiaCoupling = def.inertiaCoupling or 0.42,
             offsetX = initPivot.x,
             offsetY = initPivot.y,
+            worldPivotOffX = initWorldPivot.x,
+            worldPivotOffY = initWorldPivot.y,
             pivotOffsetX = def.pivotOffsetX or 0,
             pivotOffsetY = def.pivotOffsetY or 0,
             localOffset = (def.localOffset ~= false),
@@ -523,6 +718,7 @@ function Limb.new(opts)
                 start = startHbCfg,
                 ["end"] = endHbCfg
             },
+            activeVariantEndHitboxes = cloneVariantEndHitboxesPair(initVariantHb),
             startHitbox = startHbCfg,
             endHitbox = endHbCfg,
             jointInX = self.baseX,
@@ -564,6 +760,8 @@ function Limb.new(opts)
             textures = segTextures,
             variantAngles = variantAngles,
             variantPivotOffsets = variantPivotOffsets,
+            variantWorldPivotOffsets = variantWorldPivotOffsets,
+            variantEndHitboxes = variantEndHitboxes,
             poseVariant = initVariant,
             poseTransition = nil,
             activeVariant = initActiveVariant,
@@ -596,8 +794,8 @@ function Limb:syncKinematicsOnly(resetVelocityHistory)
         local refAngle = (idx == 1) and worldAngle or parentAngle
         local isLocal = (seg.localOffset ~= false)
         local offX, offY = applySegmentOffset(seg.offsetX, seg.offsetY, refAngle, isLocal)
-        seg.x0 = px + offX
-        seg.y0 = py + offY
+        seg.x0 = px + offX + (seg.worldPivotOffX or 0)
+        seg.y0 = py + offY + (seg.worldPivotOffY or 0)
         seg.x1 = seg.x0 + math.cos(worldAngle) * seg.length
         seg.y1 = seg.y0 + math.sin(worldAngle) * seg.length
 
@@ -809,6 +1007,25 @@ function Limb:setSegmentVariantConfig(segRef, variant, configOrAngle)
                     needSync = true
                 end
             end
+            local wx, wy = extractWorldPivotPairFromTable(configOrAngle)
+            if wx ~= nil or wy ~= nil then
+                local wSlot = seg.variantWorldPivotOffsets[key]
+                if wx ~= nil then wSlot.x = wx end
+                if wy ~= nil then wSlot.y = wy end
+                if seg.poseVariant == key and not seg.poseTransition then
+                    seg.worldPivotOffX = wSlot.x
+                    seg.worldPivotOffY = wSlot.y
+                    needSync = true
+                end
+            end
+            if configOrAngle.endHitboxes or configOrAngle.hitboxOffsets or configOrAngle.endHitboxOffsets
+                or configOrAngle.startHitbox or configOrAngle.endHitbox
+                or configOrAngle.hitboxStart or configOrAngle.hitboxEnd then
+                patchVariantEndHitboxesFromRaw(seg.variantEndHitboxes[key], configOrAngle)
+                if seg.poseVariant == key and not seg.poseTransition then
+                    seg.activeVariantEndHitboxes = cloneVariantEndHitboxesPair(seg.variantEndHitboxes[key])
+                end
+            end
             if needSync then
                 self:syncKinematicsOnly(true)
             end
@@ -885,6 +1102,94 @@ function Limb:getSegmentVariantPivotOffset(segRef, variant)
     return (slot and slot.x) or 0, (slot and slot.y) or 0
 end
 
+function Limb:setSegmentVariantWorldPivotOffset(segRef, variant, wx, wy)
+    local seg = resolveSegment(self, segRef)
+    if not seg then
+        return self
+    end
+    if type(variant) == "table" and wx == nil and wy == nil then
+        for k, v in pairs(variant) do
+            self:setSegmentVariantWorldPivotOffset(segRef, k, v)
+        end
+        return self
+    end
+    local norm = normalizePoseVariant(variant)
+    if not norm then
+        return self
+    end
+    local slot = seg.variantWorldPivotOffsets[norm]
+    if type(wx) == "table" and wy == nil then
+        local px, py = extractWorldPivotPairFromTable(wx)
+        if px == nil and type(wx.x) == "number" then px = wx.x end
+        if py == nil and type(wx.y) == "number" then py = wx.y end
+        if px ~= nil then slot.x = px end
+        if py ~= nil then slot.y = py end
+    else
+        if type(wx) == "number" then slot.x = wx end
+        if type(wy) == "number" then slot.y = wy end
+    end
+    if seg.poseVariant == norm and not seg.poseTransition then
+        seg.worldPivotOffX = slot.x
+        seg.worldPivotOffY = slot.y
+        self:syncKinematicsOnly(true)
+    end
+    return self
+end
+
+function Limb:getSegmentVariantWorldPivotOffset(segRef, variant)
+    local seg = resolveSegment(self, segRef)
+    local norm = normalizePoseVariant(variant)
+    if not seg or not norm then
+        return nil, nil
+    end
+    local slot = seg.variantWorldPivotOffsets[norm]
+    return (slot and slot.x) or 0, (slot and slot.y) or 0
+end
+
+function Limb:setSegmentVariantEndHitboxConfig(segRef, variant, endName, cfg)
+    local seg = resolveSegment(self, segRef)
+    if not seg then
+        return self
+    end
+    local norm = normalizePoseVariant(variant)
+    if not norm then
+        return self
+    end
+    local pair = seg.variantEndHitboxes[norm]
+    if type(endName) == "table" and cfg == nil then
+        patchVariantEndHitboxesFromRaw(pair, { endHitboxes = endName })
+    else
+        local key = normalizeEndKey(endName or "both")
+        if key == "both" then
+            applyVariantHitboxPatch(pair.start, cfg)
+            applyVariantHitboxPatch(pair["end"], cfg)
+        elseif key == "start" or key == "end" then
+            applyVariantHitboxPatch(pair[key], cfg)
+        end
+    end
+    if seg.poseVariant == norm and not seg.poseTransition then
+        seg.activeVariantEndHitboxes = cloneVariantEndHitboxesPair(pair)
+    end
+    return self
+end
+
+function Limb:getSegmentVariantEndHitboxConfig(segRef, variant, endName)
+    local seg = resolveSegment(self, segRef)
+    local norm = normalizePoseVariant(variant)
+    if not seg or not norm then
+        return nil
+    end
+    local pair = seg.variantEndHitboxes[norm]
+    if endName == nil then
+        return cloneVariantEndHitboxesPair(pair)
+    end
+    local key = normalizeEndKey(endName)
+    if key == "start" or key == "end" then
+        return cloneVariantHitboxOffset(pair[key])
+    end
+    return nil
+end
+
 function Limb:getSegmentVariantAngle(segRef, variant)
     local seg = resolveSegment(self, segRef)
     local norm = normalizePoseVariant(variant)
@@ -901,10 +1206,11 @@ function Limb:getSegmentVariantConfig(segRef, variant)
     end
     if variant == nil then
         local out = {
-            smear = { variant = "smear", texture = seg.textures.smear, angle = nil, rotation = nil, pivotOffsetX = nil, pivotOffsetY = nil }
+            smear = { variant = "smear", texture = seg.textures.smear }
         }
         for _, vKey in ipairs(POSE_VARIANT_ORDER) do
             local pv = seg.variantPivotOffsets[vKey]
+            local wpv = seg.variantWorldPivotOffsets[vKey]
             local ang = seg.variantAngles[vKey]
             out[vKey] = {
                 variant = vKey,
@@ -912,20 +1218,24 @@ function Limb:getSegmentVariantConfig(segRef, variant)
                 angle = ang,
                 rotation = ang,
                 pivotOffsetX = (pv and pv.x) or 0,
-                pivotOffsetY = (pv and pv.y) or 0
+                pivotOffsetY = (pv and pv.y) or 0,
+                pivotOffX = (wpv and wpv.x) or 0,
+                pivotOffY = (wpv and wpv.y) or 0,
+                endHitboxes = cloneVariantEndHitboxesPair(seg.variantEndHitboxes[vKey])
             }
         end
         return out
     end
     local key = type(variant) == "string" and string.lower(variant) or nil
     if key == "smear" then
-        return { variant = "smear", texture = seg.textures.smear, angle = nil, rotation = nil, pivotOffsetX = nil, pivotOffsetY = nil }
+        return { variant = "smear", texture = seg.textures.smear }
     end
     local norm = normalizePoseVariant(key)
     if not norm then
         return nil
     end
     local pv = seg.variantPivotOffsets[norm]
+    local wpv = seg.variantWorldPivotOffsets[norm]
     local ang = seg.variantAngles[norm]
     return {
         variant = norm,
@@ -933,7 +1243,10 @@ function Limb:getSegmentVariantConfig(segRef, variant)
         angle = ang,
         rotation = ang,
         pivotOffsetX = (pv and pv.x) or 0,
-        pivotOffsetY = (pv and pv.y) or 0
+        pivotOffsetY = (pv and pv.y) or 0,
+        pivotOffX = (wpv and wpv.x) or 0,
+        pivotOffY = (wpv and wpv.y) or 0,
+        endHitboxes = cloneVariantEndHitboxesPair(seg.variantEndHitboxes[norm])
     }
 end
 
@@ -950,6 +1263,7 @@ function Limb:setSegmentPoseVariant(segRef, variant, transitionConfig)
 
     local overrideAngle = nil
     local overridePox, overridePoy = nil, nil
+    local overrideWox, overrideWoy = nil, nil
     local duration = self.defaultTransitionDuration or self.smearDuration or 0.16
     local easing = "smoothstep"
     local useSmear = true
@@ -981,6 +1295,7 @@ function Limb:setSegmentPoseVariant(segRef, variant, transitionConfig)
                 overridePoy = sub.pivotOffsetY ~= nil and sub.pivotOffsetY or (sub.offsetY ~= nil and sub.offsetY or (sub.y ~= nil and sub.y or sub[2]))
             end
         end
+        overrideWox, overrideWoy = extractWorldPivotPairFromTable(transitionConfig)
     end
 
     local targetAngle = (type(overrideAngle) == "number") and overrideAngle
@@ -992,6 +1307,15 @@ function Limb:setSegmentPoseVariant(segRef, variant, transitionConfig)
     local targetPivotX = (type(overridePox) == "number") and overridePox or ((variantPv and variantPv.x) or 0)
     local targetPivotY = (type(overridePoy) == "number") and overridePoy or ((variantPv and variantPv.y) or 0)
 
+    local variantWpv = seg.variantWorldPivotOffsets and seg.variantWorldPivotOffsets[norm] or nil
+    local targetWorldPivotX = (type(overrideWox) == "number") and overrideWox or ((variantWpv and variantWpv.x) or 0)
+    local targetWorldPivotY = (type(overrideWoy) == "number") and overrideWoy or ((variantWpv and variantWpv.y) or 0)
+
+    local targetEndHitboxes = cloneVariantEndHitboxesPair(seg.variantEndHitboxes and seg.variantEndHitboxes[norm])
+    if type(transitionConfig) == "table" then
+        patchVariantEndHitboxesFromRaw(targetEndHitboxes, transitionConfig)
+    end
+
     if duration <= 0 then
         seg.poseTransition = nil
         seg.poseVariant = norm
@@ -1002,9 +1326,12 @@ function Limb:setSegmentPoseVariant(segRef, variant, transitionConfig)
         seg.angleSpring.velocity = 0
         seg.offsetX = targetPivotX
         seg.offsetY = targetPivotY
+        seg.worldPivotOffX = targetWorldPivotX
+        seg.worldPivotOffY = targetWorldPivotY
+        seg.activeVariantEndHitboxes = targetEndHitboxes
         refreshSegmentVisualState(self, seg)
         self:syncKinematicsOnly(false)
-        return true, seg.activeVariant, targetAngle, targetPivotX, targetPivotY
+        return true, seg.activeVariant, targetAngle, targetPivotX, targetPivotY, targetWorldPivotX, targetWorldPivotY
     end
 
     local startAngle = seg.angleSpring:getValue()
@@ -1016,6 +1343,12 @@ function Limb:setSegmentPoseVariant(segRef, variant, transitionConfig)
         fromPivotY = seg.offsetY or 0,
         toPivotX = targetPivotX,
         toPivotY = targetPivotY,
+        fromWorldPivotX = seg.worldPivotOffX or 0,
+        fromWorldPivotY = seg.worldPivotOffY or 0,
+        toWorldPivotX = targetWorldPivotX,
+        toWorldPivotY = targetWorldPivotY,
+        fromEndHitboxes = cloneVariantEndHitboxesPair(seg.activeVariantEndHitboxes),
+        toEndHitboxes = targetEndHitboxes,
         fromVariant = seg.poseVariant or "front",
         toVariant = norm,
         elapsed = 0,
@@ -1163,6 +1496,11 @@ function Limb:getSegmentState(segIdx)
             side = seg.variantAngles.side
         },
         variantPivotOffsets = clonePivotMap(seg.variantPivotOffsets),
+        pivotOffX = seg.worldPivotOffX or 0,
+        pivotOffY = seg.worldPivotOffY or 0,
+        variantWorldPivotOffsets = cloneWorldPivotMap(seg.variantWorldPivotOffsets),
+        activeVariantEndHitboxes = cloneVariantEndHitboxesPair(seg.activeVariantEndHitboxes),
+        variantEndHitboxes = cloneVariantEndHitboxesMap(seg.variantEndHitboxes),
         transitioning = (tr ~= nil),
         transitionProgress = trProgress,
         activeVariant = seg.activeVariant,
@@ -1434,6 +1772,12 @@ function Limb:update(dt, entity, bodyMesh)
             seg.angleSpring.velocity = 0
             seg.offsetX = tr.fromPivotX + (tr.toPivotX - tr.fromPivotX) * easedT
             seg.offsetY = tr.fromPivotY + (tr.toPivotY - tr.fromPivotY) * easedT
+            seg.worldPivotOffX = (tr.fromWorldPivotX or 0) + ((tr.toWorldPivotX or 0) - (tr.fromWorldPivotX or 0)) * easedT
+            seg.worldPivotOffY = (tr.fromWorldPivotY or 0) + ((tr.toWorldPivotY or 0) - (tr.fromWorldPivotY or 0)) * easedT
+            if tr.fromEndHitboxes and tr.toEndHitboxes and seg.activeVariantEndHitboxes then
+                lerpVariantHitboxOffset(seg.activeVariantEndHitboxes.start, tr.fromEndHitboxes.start, tr.toEndHitboxes.start, easedT)
+                lerpVariantHitboxOffset(seg.activeVariantEndHitboxes["end"], tr.fromEndHitboxes["end"], tr.toEndHitboxes["end"], easedT)
+            end
 
             if tr.elapsed + 1e-6 >= tr.duration then
                 jAngle = tr.toAngle
@@ -1441,6 +1785,11 @@ function Limb:update(dt, entity, bodyMesh)
                 seg.angleSpring.target = tr.toAngle
                 seg.offsetX = tr.toPivotX
                 seg.offsetY = tr.toPivotY
+                seg.worldPivotOffX = tr.toWorldPivotX or 0
+                seg.worldPivotOffY = tr.toWorldPivotY or 0
+                if tr.toEndHitboxes then
+                    seg.activeVariantEndHitboxes = cloneVariantEndHitboxesPair(tr.toEndHitboxes)
+                end
                 seg.poseVariant = tr.toVariant
                 seg.poseTransition = nil
                 seg.smearTimer = 0
@@ -1480,8 +1829,8 @@ function Limb:update(dt, entity, bodyMesh)
         local refAngle = (idx == 1) and worldAngle or parentAngle
         local isLocal = (seg.localOffset ~= false)
         local offX, offY = applySegmentOffset(seg.offsetX, seg.offsetY, refAngle, isLocal)
-        seg.x0 = px + offX
-        seg.y0 = py + offY
+        seg.x0 = px + offX + (seg.worldPivotOffX or 0)
+        seg.y0 = py + offY + (seg.worldPivotOffY or 0)
         seg.x1 = seg.x0 + math.cos(worldAngle) * seg.length
         seg.y1 = seg.y0 + math.sin(worldAngle) * seg.length
 

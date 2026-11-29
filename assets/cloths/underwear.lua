@@ -25,12 +25,12 @@ return {
         " . . N N N . . ",
         " . . N N N . . ",
         " . . N N N . . ",
-        " . . X S X . . ",
+        " . . P P P . . ",
     },
 
     -- Dimensiones base antes de ajustar al BodyMesh (ajustadas para mantener proporciones)
     width = 204,
-    height = 120,
+    height = 130,
 
     -- Ajustes finos por nodo "(col,row)" en coordenadas base locales:
     -- Mitad izquierda (col 1) en espejo exacto respecto a la mitad derecha (col 8).
@@ -75,6 +75,6 @@ return {
 
     -- Apariencia visual
     color = { 0.22, 0.46, 0.72, 1 },
-    borderColor = { 0, 0.1, .1, 1 },
-    accentColor = { 0.48, 0.94, 0.88, 1 }
+    borderColor = { 0.09, 0.1, .1, 1 },
+    accentColor = { 0.92, 0.94, 0.88, 1 }
 }
