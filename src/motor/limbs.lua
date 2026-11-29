@@ -723,6 +723,8 @@ function Limb.new(opts)
             endHitbox = endHbCfg,
             jointInX = self.baseX,
             jointInY = self.baseY,
+            rotPivotX = self.baseX,
+            rotPivotY = self.baseY,
             x0 = self.baseX,
             y0 = self.baseY,
             x1 = self.baseX,
@@ -790,12 +792,13 @@ function Limb:syncKinematicsOnly(resetVelocityHistory)
         seg.worldAngle = worldAngle
         seg.jointInX = px
         seg.jointInY = py
+        seg.rotPivotX = px + (seg.worldPivotOffX or 0)
+        seg.rotPivotY = py + (seg.worldPivotOffY or 0)
 
-        local refAngle = (idx == 1) and worldAngle or parentAngle
         local isLocal = (seg.localOffset ~= false)
-        local offX, offY = applySegmentOffset(seg.offsetX, seg.offsetY, refAngle, isLocal)
-        seg.x0 = px + offX + (seg.worldPivotOffX or 0)
-        seg.y0 = py + offY + (seg.worldPivotOffY or 0)
+        local offX, offY = applySegmentOffset(seg.offsetX, seg.offsetY, worldAngle, true)
+        seg.x0 = seg.rotPivotX + offX
+        seg.y0 = seg.rotPivotY + offY
         seg.x1 = seg.x0 + math.cos(worldAngle) * seg.length
         seg.y1 = seg.y0 + math.sin(worldAngle) * seg.length
 
@@ -1467,6 +1470,8 @@ function Limb:getSegmentState(segIdx)
         id = seg.id,
         jointInX = seg.jointInX,
         jointInY = seg.jointInY,
+        rotPivotX = seg.rotPivotX,
+        rotPivotY = seg.rotPivotY,
         x0 = seg.x0,
         y0 = seg.y0,
         x1 = seg.x1,
@@ -1825,12 +1830,13 @@ function Limb:update(dt, entity, bodyMesh)
         seg.worldAngle = worldAngle
         seg.jointInX = px
         seg.jointInY = py
+        seg.rotPivotX = px + (seg.worldPivotOffX or 0)
+        seg.rotPivotY = py + (seg.worldPivotOffY or 0)
 
-        local refAngle = (idx == 1) and worldAngle or parentAngle
         local isLocal = (seg.localOffset ~= false)
-        local offX, offY = applySegmentOffset(seg.offsetX, seg.offsetY, refAngle, isLocal)
-        seg.x0 = px + offX + (seg.worldPivotOffX or 0)
-        seg.y0 = py + offY + (seg.worldPivotOffY or 0)
+        local offX, offY = applySegmentOffset(seg.offsetX, seg.offsetY, worldAngle, true)
+        seg.x0 = seg.rotPivotX + offX
+        seg.y0 = seg.rotPivotY + offY
         seg.x1 = seg.x0 + math.cos(worldAngle) * seg.length
         seg.y1 = seg.y0 + math.sin(worldAngle) * seg.length
 
@@ -1950,13 +1956,6 @@ function Limb:draw(debugMode)
             end)
             love.graphics.pop()
         end
-
-        -- Joint pivot dot
-        love.graphics.setColor(self.accentColor[1], self.accentColor[2], self.accentColor[3], 0.85)
-        love.graphics.circle("fill", seg.x0, seg.y0, idx == 1 and 6 or 5)
-        love.graphics.setColor(0.08, 0.12, 0.18, 0.95)
-        love.graphics.setLineWidth(1.5)
-        love.graphics.circle("line", seg.x0, seg.y0, idx == 1 and 6 or 5)
     end
 
     if debugMode then
@@ -2008,12 +2007,20 @@ function Limb:draw(debugMode)
         end
 
         for idx, seg in ipairs(self.segments) do
-            -- Offset connectors (jointIn -> base, tip -> endPivot) when non-zero
-            if (seg.x0 - seg.jointInX) ^ 2 + (seg.y0 - seg.jointInY) ^ 2 > 0.25 then
+            -- Offset connectors: jointIn -> rotPivot (global pivotOff) and rotPivot -> base (rotated pivotOffset)
+            local rpx = seg.rotPivotX or seg.jointInX
+            local rpy = seg.rotPivotY or seg.jointInY
+            if (rpx - seg.jointInX) ^ 2 + (rpy - seg.jointInY) ^ 2 > 0.25 then
                 love.graphics.setColor(0.95, 0.55, 0.98, 0.85)
                 love.graphics.setLineWidth(1.4)
-                love.graphics.line(seg.jointInX, seg.jointInY, seg.x0, seg.y0)
+                love.graphics.line(seg.jointInX, seg.jointInY, rpx, rpy)
                 love.graphics.circle("line", seg.jointInX, seg.jointInY, 3)
+            end
+            if (seg.x0 - rpx) ^ 2 + (seg.y0 - rpy) ^ 2 > 0.25 then
+                love.graphics.setColor(0.36, 0.96, 0.82, 0.85)
+                love.graphics.setLineWidth(1.4)
+                love.graphics.line(rpx, rpy, seg.x0, seg.y0)
+                love.graphics.circle("line", rpx, rpy, 3.5)
             end
             if (seg.endPivotX - seg.x1) ^ 2 + (seg.endPivotY - seg.y1) ^ 2 > 0.25 then
                 love.graphics.setColor(0.55, 0.85, 1.0, 0.85)
@@ -2026,6 +2033,13 @@ function Limb:draw(debugMode)
             love.graphics.setColor(1.0, 0.96, 0.45, 0.92)
             love.graphics.setLineWidth(2.2)
             love.graphics.line(seg.x0, seg.y0, seg.x1, seg.y1)
+
+            -- Joint rotation pivot dot (debug only)
+            love.graphics.setColor(self.accentColor[1], self.accentColor[2], self.accentColor[3], 0.85)
+            love.graphics.circle("fill", rpx, rpy, idx == 1 and 6 or 5)
+            love.graphics.setColor(0.08, 0.12, 0.18, 0.95)
+            love.graphics.setLineWidth(1.5)
+            love.graphics.circle("line", rpx, rpy, idx == 1 and 6 or 5)
 
             local midX = (seg.x0 + seg.x1) * 0.5
             local midY = (seg.y0 + seg.y1) * 0.5

@@ -646,17 +646,19 @@ function Hand:draw(debugMode)
     love.graphics.setColor(0.02, 0.03, 0.06, shadowAlpha)
     love.graphics.ellipse("fill", self.x + shadowOffset * 0.5, self.y + shadowOffset, 28 * liftScale, 20 * liftScale)
 
-    -- Active contact ring at effective contact point
-    if self.inContact then
-        love.graphics.setColor(0.32, 0.92, 0.72, 0.26)
-        love.graphics.circle("fill", cx, cy, 18)
-        love.graphics.setColor(0.32, 0.95, 0.75, 0.92)
-        love.graphics.setLineWidth(2)
-        love.graphics.circle("line", cx, cy, 18)
-    else
-        love.graphics.setColor(0.55, 0.75, 0.95, 0.30)
-        love.graphics.setLineWidth(1.5)
-        love.graphics.circle("line", cx, cy, 12)
+    -- Active contact ring at effective contact point (debug only)
+    if debugMode then
+        if self.inContact then
+            love.graphics.setColor(0.32, 0.92, 0.72, 0.26)
+            love.graphics.circle("fill", cx, cy, 18)
+            love.graphics.setColor(0.32, 0.95, 0.75, 0.92)
+            love.graphics.setLineWidth(2)
+            love.graphics.circle("line", cx, cy, 18)
+        else
+            love.graphics.setColor(0.55, 0.75, 0.95, 0.30)
+            love.graphics.setLineWidth(1.5)
+            love.graphics.circle("line", cx, cy, 12)
+        end
     end
 
     -- Draw 5 spring-articulated fingers using per-finger extended/contracted loadable textures
