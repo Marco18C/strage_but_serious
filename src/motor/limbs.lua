@@ -69,6 +69,140 @@ local function normalizeEndKey(endName)
     return END_KEY_ALIASES[endName]
 end
 
+local POSE_VARIANTS = {
+    single = true,
+    front = true,
+    angled = true,
+    side = true
+}
+
+local POSE_VARIANT_ORDER = { "single", "front", "angled", "side" }
+
+local function normalizePoseVariant(variant)
+    if type(variant) ~= "string" then
+        return nil
+    end
+    local lower = string.lower(variant)
+    if POSE_VARIANTS[lower] then
+        return lower
+    end
+    return nil
+end
+
+local function evalTransitionEase(t, easing)
+    local u = clamp(t or 0, 0, 1)
+    if easing == "linear" then
+        return u
+    elseif easing == "outCubic" then
+        local inv = 1 - u
+        return 1 - inv * inv * inv
+    elseif easing == "inOutCubic" then
+        if u < 0.5 then
+            return 4 * u * u * u
+        end
+        local inv = -2 * u + 2
+        return 1 - (inv * inv * inv) * 0.5
+    end
+    -- Default: smoothstep
+    return u * u * (3 - 2 * u)
+end
+
+local function extractTextureKey(entry, fallback)
+    if type(entry) == "string" then
+        return entry
+    elseif type(entry) == "table" then
+        local key = entry.texture or entry.sprite or entry.key
+        if type(key) == "string" then
+            return key
+        end
+    end
+    return fallback
+end
+
+local function extractVariantAngle(texEntry, varEntry, explicitMap, key)
+    if type(explicitMap) == "table" and type(explicitMap[key]) == "number" then
+        return explicitMap[key]
+    end
+    if type(varEntry) == "number" then
+        return varEntry
+    elseif type(varEntry) == "table" then
+        local a = varEntry.angle or varEntry.rotation
+        if type(a) == "number" then
+            return a
+        end
+    end
+    if type(texEntry) == "table" then
+        local a = texEntry.angle or texEntry.rotation
+        if type(a) == "number" then
+            return a
+        end
+    end
+    return nil
+end
+
+local function resolveSegment(limb, segRef)
+    if not limb or not limb.segments then
+        return nil, nil
+    end
+    if segRef == nil then
+        return limb.segments[1], 1
+    end
+    if type(segRef) == "number" then
+        return limb.segments[segRef], segRef
+    end
+    if type(segRef) == "string" then
+        for idx, seg in ipairs(limb.segments) do
+            if seg.id == segRef then
+                return seg, idx
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function ensureAngleBounds(seg, angle)
+    if not seg or type(angle) ~= "number" then
+        return
+    end
+    if angle < seg.minAngle then
+        seg.minAngle = angle
+        if seg.angleSpring then
+            seg.angleSpring.minValue = angle
+        end
+    end
+    if angle > seg.maxAngle then
+        seg.maxAngle = angle
+        if seg.angleSpring then
+            seg.angleSpring.maxValue = angle
+        end
+    end
+end
+
+local function refreshSegmentVisualState(limb, seg)
+    if not limb or not seg then
+        return
+    end
+    local tr = seg.poseTransition
+    if tr then
+        if tr.useSmear and limb.multiTextureEnabled then
+            seg.activeVariant = "smear"
+            seg.activeTextureKey = seg.textures.smear
+        else
+            local v = limb.multiTextureEnabled and (seg.poseVariant or tr.fromVariant or "front") or "single"
+            seg.activeVariant = v
+            seg.activeTextureKey = seg.textures[v]
+            seg.smearTimer = 0
+            seg.shaderSmear = 0
+        end
+        return
+    end
+    local v = limb.multiTextureEnabled and (seg.poseVariant or "front") or "single"
+    seg.activeVariant = v
+    seg.activeTextureKey = seg.textures[v]
+    seg.smearTimer = 0
+    seg.shaderSmear = 0
+end
+
 local function makeEndHitboxConfig(raw, fallback)
     raw = raw or {}
     fallback = fallback or {}
@@ -178,7 +312,8 @@ function Limb.new(opts)
         shaderEnabled = (opts.shaderEnabled ~= false),
         smearAngularThreshold = opts.smearAngularThreshold or 2.8,
         smearLinearThreshold = opts.smearLinearThreshold or 320,
-        smearDuration = opts.smearDuration or 0.14,
+        defaultTransitionDuration = math.max(0, opts.transitionDuration or opts.smearDuration or 0.16),
+        smearDuration = math.max(0, opts.transitionDuration or opts.smearDuration or 0.16),
         color = opts.color or { 0.22, 0.31, 0.44, 0.94 },
         borderColor = opts.borderColor or { 0.50, 0.80, 1.0, 0.96 },
         accentColor = opts.accentColor or { 0.40, 0.94, 0.82, 0.95 },
@@ -230,8 +365,44 @@ function Limb.new(opts)
         local maxA = (idx == 1) and (def.maxAngle and (rest + def.maxAngle) or (rest + 1.35))
             or (def.maxAngle or 1.55)
 
+        if rest < minA then minA = rest end
+        if rest > maxA then maxA = rest end
+
         local tex = def.textures or {}
+        local variantsDef = def.variants or {}
+        local explicitAngles = def.variantAngles or def.poseAngles or def.variantRotations or {}
         local prefix = self.id .. "_seg" .. tostring(idx)
+
+        local segTextures = {
+            single = extractTextureKey(tex.single or variantsDef.single, prefix .. "_single"),
+            front  = extractTextureKey(tex.front  or variantsDef.front,  prefix .. "_front"),
+            angled = extractTextureKey(tex.angled or variantsDef.angled, prefix .. "_angled"),
+            side   = extractTextureKey(tex.side   or variantsDef.side,   prefix .. "_side"),
+            smear  = extractTextureKey(tex.smear  or variantsDef.smear,  prefix .. "_smear")
+        }
+
+        local explicitSingle = extractVariantAngle(tex.single, variantsDef.single, explicitAngles, "single")
+        local explicitFront  = extractVariantAngle(tex.front,  variantsDef.front,  explicitAngles, "front")
+        local explicitAngled = extractVariantAngle(tex.angled, variantsDef.angled, explicitAngles, "angled")
+        local explicitSide   = extractVariantAngle(tex.side,   variantsDef.side,   explicitAngles, "side")
+
+        local variantAngles = {
+            single = explicitSingle ~= nil and explicitSingle or rest,
+            front  = explicitFront  ~= nil and explicitFront  or rest,
+            angled = explicitAngled ~= nil and explicitAngled or clamp(rest + 0.38, minA, maxA),
+            side   = explicitSide   ~= nil and explicitSide   or clamp(rest + 0.82, minA, maxA)
+        }
+
+        for _, vKey in ipairs(POSE_VARIANT_ORDER) do
+            local va = variantAngles[vKey]
+            if va < minA then minA = va end
+            if va > maxA then maxA = va end
+        end
+
+        local initVariant = normalizePoseVariant(def.initialVariant or def.poseVariant)
+            or (self.multiTextureEnabled and "front" or "single")
+        local initAngle = variantAngles[initVariant] or rest
+        local initActiveVariant = self.multiTextureEnabled and initVariant or "single"
 
         local limbHbDefaults = opts.endHitboxes or opts.endHitboxConfig or nil
         local limbSegDefaults = limbHbDefaults and (limbHbDefaults[idx] or limbHbDefaults[def.id]) or nil
@@ -260,16 +431,16 @@ function Limb.new(opts)
             minAngle = minA,
             maxAngle = maxA,
             angleSpring = Spring.new1D({
-                value = rest,
-                target = rest,
+                value = initAngle,
+                target = initAngle,
                 k = def.k or 140,
                 damping = def.damping or 10.5,
                 mass = math.max(0.1, def.mass or 1.0),
                 minValue = minA,
                 maxValue = maxA
             }),
-            worldAngle = rest,
-            prevAngle = rest,
+            worldAngle = initAngle,
+            prevAngle = initAngle,
             angularVel = 0,
             prevAngularVel = 0,
             inertiaCoupling = def.inertiaCoupling or 0.42,
@@ -320,15 +491,12 @@ function Limb.new(opts)
                 mass = def.massB or 0.82,
                 maxOffset = (def.maxMassOffset or 20) * 0.85
             }),
-            textures = {
-                single = tex.single or (prefix .. "_single"),
-                front  = tex.front  or (prefix .. "_front"),
-                angled = tex.angled or (prefix .. "_angled"),
-                side   = tex.side   or (prefix .. "_side"),
-                smear  = tex.smear  or (prefix .. "_smear")
-            },
-            activeVariant = self.multiTextureEnabled and "front" or "single",
-            activeTextureKey = nil,
+            textures = segTextures,
+            variantAngles = variantAngles,
+            poseVariant = initVariant,
+            poseTransition = nil,
+            activeVariant = initActiveVariant,
+            activeTextureKey = segTextures[initActiveVariant],
             smearTimer = 0,
             shaderAx = 0,
             shaderAy = 0,
@@ -371,7 +539,7 @@ function Limb:syncKinematicsOnly(resetVelocityHistory)
             seg.prevMidY = (seg.y0 + seg.y1) * 0.5
         end
 
-        seg.activeTextureKey = self.multiTextureEnabled and seg.textures[seg.activeVariant] or seg.textures.single
+        refreshSegmentVisualState(self, seg)
         px, py = seg.endPivotX, seg.endPivotY
         parentAngle = worldAngle
     end
@@ -495,11 +663,220 @@ end
 
 function Limb:setMultiTextureEnabled(enabled)
     self.multiTextureEnabled = (enabled == true)
+    for _, seg in ipairs(self.segments) do
+        refreshSegmentVisualState(self, seg)
+    end
     return self
 end
 
 function Limb:isMultiTextureEnabled()
     return self.multiTextureEnabled == true
+end
+
+function Limb:setSegmentVariantConfig(segRef, variant, configOrAngle)
+    local seg = resolveSegment(self, segRef)
+    if not seg then
+        return self
+    end
+
+    if type(variant) == "table" and configOrAngle == nil then
+        for k, v in pairs(variant) do
+            self:setSegmentVariantConfig(segRef, k, v)
+        end
+        return self
+    end
+
+    local key = type(variant) == "string" and string.lower(variant) or nil
+    if not key or (not POSE_VARIANTS[key] and key ~= "smear") then
+        return self
+    end
+
+    if type(configOrAngle) == "number" then
+        if POSE_VARIANTS[key] then
+            seg.variantAngles[key] = configOrAngle
+            ensureAngleBounds(seg, configOrAngle)
+            if seg.poseVariant == key and not seg.poseTransition then
+                seg.angleSpring:setTarget(configOrAngle)
+            end
+        end
+    elseif type(configOrAngle) == "string" then
+        seg.textures[key] = configOrAngle
+        refreshSegmentVisualState(self, seg)
+    elseif type(configOrAngle) == "table" then
+        local texKey = extractTextureKey(configOrAngle, nil)
+        if texKey then
+            seg.textures[key] = texKey
+        end
+        if POSE_VARIANTS[key] then
+            local ang = configOrAngle.angle
+            if ang == nil then
+                ang = configOrAngle.rotation
+            end
+            if type(ang) == "number" then
+                seg.variantAngles[key] = ang
+                ensureAngleBounds(seg, ang)
+                if seg.poseVariant == key and not seg.poseTransition then
+                    if configOrAngle.applyAngle == true then
+                        seg.angleSpring.value = ang
+                        seg.angleSpring.target = ang
+                        seg.angleSpring.velocity = 0
+                        self:syncKinematicsOnly(false)
+                    else
+                        seg.angleSpring:setTarget(ang)
+                    end
+                end
+            end
+        end
+        refreshSegmentVisualState(self, seg)
+    end
+
+    return self
+end
+
+function Limb:setSegmentVariantAngles(segRef, angleMap)
+    if type(angleMap) ~= "table" then
+        return self
+    end
+    for k, ang in pairs(angleMap) do
+        if type(ang) == "number" then
+            self:setSegmentVariantConfig(segRef, k, ang)
+        end
+    end
+    return self
+end
+
+function Limb:getSegmentVariantAngle(segRef, variant)
+    local seg = resolveSegment(self, segRef)
+    local norm = normalizePoseVariant(variant)
+    if not seg or not norm then
+        return nil
+    end
+    return seg.variantAngles[norm]
+end
+
+function Limb:getSegmentVariantConfig(segRef, variant)
+    local seg = resolveSegment(self, segRef)
+    if not seg then
+        return nil
+    end
+    if variant == nil then
+        local out = {
+            smear = { variant = "smear", texture = seg.textures.smear, angle = nil }
+        }
+        for _, vKey in ipairs(POSE_VARIANT_ORDER) do
+            out[vKey] = {
+                variant = vKey,
+                texture = seg.textures[vKey],
+                angle = seg.variantAngles[vKey]
+            }
+        end
+        return out
+    end
+    local key = type(variant) == "string" and string.lower(variant) or nil
+    if key == "smear" then
+        return { variant = "smear", texture = seg.textures.smear, angle = nil }
+    end
+    local norm = normalizePoseVariant(key)
+    if not norm then
+        return nil
+    end
+    return {
+        variant = norm,
+        texture = seg.textures[norm],
+        angle = seg.variantAngles[norm]
+    }
+end
+
+function Limb:setSegmentPoseVariant(segRef, variant, transitionConfig)
+    local seg = resolveSegment(self, segRef)
+    if not seg then
+        return false, "invalid_segment"
+    end
+    local norm = normalizePoseVariant(variant)
+    if not norm then
+        -- "smear" is strictly transition-only and cannot be selected directly as a static pose variant
+        return false, "invalid_variant"
+    end
+
+    local overrideAngle = nil
+    local duration = self.defaultTransitionDuration or self.smearDuration or 0.16
+    local easing = "smoothstep"
+    local useSmear = true
+
+    if type(transitionConfig) == "number" then
+        duration = math.max(0, transitionConfig)
+    elseif type(transitionConfig) == "table" then
+        if transitionConfig.duration ~= nil then
+            duration = math.max(0, transitionConfig.duration)
+        end
+        if type(transitionConfig.easing) == "string" then
+            easing = transitionConfig.easing
+        end
+        if transitionConfig.useSmear ~= nil then
+            useSmear = (transitionConfig.useSmear == true)
+        end
+        overrideAngle = transitionConfig.angle
+        if overrideAngle == nil then
+            overrideAngle = transitionConfig.rotation
+        end
+    end
+
+    local targetAngle = (type(overrideAngle) == "number") and overrideAngle
+        or seg.variantAngles[norm]
+        or seg.restAngle
+    ensureAngleBounds(seg, targetAngle)
+
+    if duration <= 0 then
+        seg.poseTransition = nil
+        seg.poseVariant = norm
+        seg.smearTimer = 0
+        seg.shaderSmear = 0
+        seg.angleSpring.value = targetAngle
+        seg.angleSpring.target = targetAngle
+        seg.angleSpring.velocity = 0
+        refreshSegmentVisualState(self, seg)
+        self:syncKinematicsOnly(false)
+        return true, seg.activeVariant, targetAngle
+    end
+
+    local startAngle = seg.angleSpring:getValue()
+    local smearEnabled = (useSmear and self.multiTextureEnabled == true)
+    seg.poseTransition = {
+        fromAngle = startAngle,
+        toAngle = targetAngle,
+        fromVariant = seg.poseVariant or "front",
+        toVariant = norm,
+        elapsed = 0,
+        duration = duration,
+        easing = easing,
+        useSmear = smearEnabled
+    }
+    seg.angleSpring:setTarget(targetAngle)
+    seg.angleSpring.velocity = 0
+    if smearEnabled then
+        seg.smearTimer = duration
+        seg.activeVariant = "smear"
+        seg.activeTextureKey = seg.textures.smear
+        seg.shaderSmear = 0.25
+    else
+        seg.smearTimer = 0
+        seg.shaderSmear = 0
+        refreshSegmentVisualState(self, seg)
+    end
+    return true, seg.activeVariant, targetAngle
+end
+
+function Limb:isTransitioning(segRef)
+    if segRef ~= nil then
+        local seg = resolveSegment(self, segRef)
+        return (seg ~= nil and seg.poseTransition ~= nil)
+    end
+    for _, seg in ipairs(self.segments) do
+        if seg.poseTransition ~= nil then
+            return true
+        end
+    end
+    return false
 end
 
 function Limb:setSegmentAsymmetry(segIdx, sideAScale, sideBScale)
@@ -541,43 +918,46 @@ function Limb:impulse(segIdx, angularImpulse, massImpulseX, massImpulseY)
     return self
 end
 
-function Limb:triggerSmear(duration)
-    local dur = duration or self.smearDuration
-    for _, seg in ipairs(self.segments) do
-        seg.smearTimer = math.max(seg.smearTimer, dur)
-    end
+function Limb:triggerSmear(_duration)
+    -- Smear is strictly reserved for active pose variant transitions.
     return self
 end
 
-function Limb:isSmearActive()
+function Limb:isSmearActive(segRef)
+    if not self.multiTextureEnabled then
+        return false
+    end
+    if segRef ~= nil then
+        local seg = resolveSegment(self, segRef)
+        return (seg ~= nil and seg.poseTransition ~= nil and seg.poseTransition.useSmear == true and seg.activeVariant == "smear")
+    end
     for _, seg in ipairs(self.segments) do
-        if seg.smearTimer > 0 then
+        if seg.poseTransition ~= nil and seg.poseTransition.useSmear == true and seg.activeVariant == "smear" then
             return true
         end
     end
     return false
 end
 
-function Limb:swingBurst(angImp1, angImp2, smearDur)
+function Limb:swingBurst(angImp1, angImp2, _unused)
     if self.segments[1] then
         self:impulse(1, angImp1 or -5.5, (angImp1 or -5.5) * 14, -45)
     end
     if self.segments[2] then
         self:impulse(2, angImp2 or 4.5, (angImp2 or 4.5) * 12, -35)
     end
-    if smearDur ~= 0 then
-        self:triggerSmear(smearDur or self.smearDuration)
-    end
     return self
 end
 
 function Limb:getSegmentState(segIdx)
-    local seg = self.segments[segIdx or 1]
+    local seg, resolvedIdx = resolveSegment(self, segIdx or 1)
     if not seg then
         return nil
     end
     local ax, ay = seg.sideASpring:getPosition()
     local bx, by = seg.sideBSpring:getPosition()
+    local tr = seg.poseTransition
+    local trProgress = tr and clamp(tr.elapsed / math.max(1e-6, tr.duration), 0, 1) or 0
     return {
         id = seg.id,
         jointInX = seg.jointInX,
@@ -602,16 +982,26 @@ function Limb:getSegmentState(segIdx)
         sideBOffsetY = by,
         sideAScale = seg.sideAScale,
         sideBScale = seg.sideBScale,
+        poseVariant = seg.poseVariant,
+        targetAngle = seg.angleSpring and seg.angleSpring.target or seg.restAngle,
+        variantAngles = {
+            single = seg.variantAngles.single,
+            front = seg.variantAngles.front,
+            angled = seg.variantAngles.angled,
+            side = seg.variantAngles.side
+        },
+        transitioning = (tr ~= nil),
+        transitionProgress = trProgress,
         activeVariant = seg.activeVariant,
         activeTextureKey = seg.activeTextureKey,
-        smearActive = (seg.smearTimer > 0),
+        smearActive = (seg.activeVariant == "smear"),
         shaderAx = seg.shaderAx,
         shaderAy = seg.shaderAy,
         shaderBx = seg.shaderBx,
         shaderBy = seg.shaderBy,
         shaderSmear = seg.shaderSmear,
-        startHitbox = resolveEndHitbox(self, seg, segIdx or 1, "start"),
-        endHitbox = resolveEndHitbox(self, seg, segIdx or 1, "end")
+        startHitbox = resolveEndHitbox(self, seg, resolvedIdx, "start"),
+        endHitbox = resolveEndHitbox(self, seg, resolvedIdx, "end")
     }
 end
 
@@ -859,12 +1249,47 @@ function Limb:update(dt, entity, bodyMesh)
     local parentAngAccel = 0
 
     for idx, seg in ipairs(self.segments) do
-        if idx > 1 then
-            local safeParentAccel = clamp(parentAngAccel, -55, 55)
-            seg.angleSpring:impulse(-safeParentAccel * seg.inertiaCoupling * clamped)
+        local jAngle
+        local tr = seg.poseTransition
+        if tr then
+            tr.elapsed = tr.elapsed + clamped
+            local rawT = clamp(tr.elapsed / math.max(1e-6, tr.duration), 0, 1)
+            local easedT = evalTransitionEase(rawT, tr.easing)
+            jAngle = tr.fromAngle + (tr.toAngle - tr.fromAngle) * easedT
+            seg.angleSpring.value = jAngle
+            seg.angleSpring.target = tr.toAngle
+            seg.angleSpring.velocity = 0
+
+            if tr.elapsed + 1e-6 >= tr.duration then
+                jAngle = tr.toAngle
+                seg.angleSpring.value = tr.toAngle
+                seg.angleSpring.target = tr.toAngle
+                seg.poseVariant = tr.toVariant
+                seg.poseTransition = nil
+                seg.smearTimer = 0
+                seg.shaderSmear = 0
+                refreshSegmentVisualState(self, seg)
+            elseif tr.useSmear and self.multiTextureEnabled then
+                seg.smearTimer = math.max(0, tr.duration - tr.elapsed)
+                seg.activeVariant = "smear"
+                seg.activeTextureKey = seg.textures.smear
+                seg.shaderSmear = math.sin(math.pi * rawT)
+            else
+                seg.smearTimer = 0
+                seg.shaderSmear = 0
+                refreshSegmentVisualState(self, seg)
+            end
+        else
+            if idx > 1 then
+                local safeParentAccel = clamp(parentAngAccel, -55, 55)
+                seg.angleSpring:impulse(-safeParentAccel * seg.inertiaCoupling * clamped)
+            end
+            jAngle = seg.angleSpring:update(clamped)
+            seg.smearTimer = 0
+            seg.shaderSmear = 0
+            refreshSegmentVisualState(self, seg)
         end
 
-        local jAngle = seg.angleSpring:update(clamped)
         local worldAngle = (idx == 1) and jAngle or (parentAngle + jAngle)
         local prevAngularVel = seg.angularVel
         seg.angularVel = (worldAngle - seg.prevAngle) / clamped
@@ -921,37 +1346,6 @@ function Limb:update(dt, entity, bodyMesh)
         seg.shaderAy = seg.shaderAy + (curAy - seg.shaderAy) * smoothAlpha
         seg.shaderBx = seg.shaderBx + (curBx - seg.shaderBx) * smoothAlpha
         seg.shaderBy = seg.shaderBy + (curBy - seg.shaderBy) * smoothAlpha
-
-        local tipSpeed = math.sqrt(seg.vx * seg.vx + seg.vy * seg.vy)
-        if math.abs(seg.angularVel) >= self.smearAngularThreshold or tipSpeed >= self.smearLinearThreshold then
-            seg.smearTimer = self.smearDuration
-        else
-            seg.smearTimer = math.max(0, seg.smearTimer - clamped)
-        end
-
-        local targetSmear = (self.multiTextureEnabled and self.smearDuration > 0)
-            and clamp(seg.smearTimer / self.smearDuration, 0, 1) or 0
-        seg.shaderSmear = seg.shaderSmear + (targetSmear - seg.shaderSmear) * smoothAlpha
-
-        if not self.multiTextureEnabled then
-            seg.activeVariant = "single"
-            seg.activeTextureKey = seg.textures.single
-        elseif seg.smearTimer > 0 then
-            seg.activeVariant = "smear"
-            seg.activeTextureKey = seg.textures.smear
-        else
-            local relAngle = math.abs(jAngle - seg.restAngle)
-            if relAngle < 0.22 then
-                seg.activeVariant = "front"
-                seg.activeTextureKey = seg.textures.front
-            elseif relAngle < 0.62 then
-                seg.activeVariant = "angled"
-                seg.activeTextureKey = seg.textures.angled
-            else
-                seg.activeVariant = "side"
-                seg.activeTextureKey = seg.textures.side
-            end
-        end
 
         px = seg.endPivotX
         py = seg.endPivotY

@@ -383,9 +383,7 @@ local limb = Limb.new({
     multiTextureEnabled = true,
     shader = BodyMesh.getSoftDeformShader(),
     shaderEnabled = true,
-    smearAngularThreshold = 2.6, -- rad/s para activar textura smear automática
-    smearLinearThreshold = 290,  -- px/s para activar textura smear automática
-    smearDuration = 0.16,
+    transitionDuration = 0.16, -- duración por defecto al cambiar variante con setSegmentPoseVariant
     segments = {
         {
             id = "superior",
@@ -410,7 +408,13 @@ local limb = Limb.new({
                 front  = "arm_front",
                 angled = "arm_angled",
                 side   = "arm_side",
-                smear  = "arm_smear"
+                smear  = "arm_smear" -- exclusivo para transiciones activas de variante
+            },
+            variantAngles = {     -- rotación asociada a cada variante
+                single = math.pi * 0.64,
+                front  = math.pi * 0.64,
+                angled = math.pi * 0.82,
+                side   = math.pi * 1.05
             }
         },
         {
@@ -446,6 +450,7 @@ local limb = Limb.new({
 | `pivotOffsetX`, `pivotOffsetY` | `0`, `0` | Desplaza el pivote de salida (`endPivotX, endPivotY`) desde la punta del segmento hacia el siguiente segmento de la cadena, ideal para calibrar encajes de hombros, codos, caderas o rodillas. |
 | `localOffset` | `true` | Si es `true`, `offsetX/Y` y `pivotOffsetX/Y` se expresan en el marco local rotado con el hueso padre/segmento; si es `false`, se aplican en coordenadas absolutas de mundo XY. |
 | `endHitboxes` | `{ start = {...}, ["end"] = {...} }` | Configura por cada extremo circular (`start`/`base` y `end`/`tip`) los offsets locales rotados con el hueso (`localOffsetX`, `localOffsetY`), offsets globales en escena (`worldOffsetX`, `worldOffsetY`), desplazamiento de tamaño (`radiusOffset`, limitado para que el radio efectivo `math.max(0, baseRadius + radiusOffset)` nunca sea negativo) y opcionalmente `baseRadius`. |
+| `variantAngles` | `{ single=rest, front=rest, ... }` | Rotación asociada a cada variante (`single`, `front`, `angled`, `side`) en el segmento; también puede definirse en tablas dentro de `textures.<var> = { texture = ..., angle = ... }` o `variants.<var>`. |
 | `inertiaCoupling` | `0.42` | Factor de par inercial inducido sobre el resorte angular cuando se mueve el ancla de la extremidad. |
 | `massSensitivity` | `0.14` | Intensidad con la que la velocidad lineal y angular del segmento excita las masas blandas laterales (`sideASpring` / `sideBSpring`). |
 
@@ -456,11 +461,14 @@ Métodos en tiempo real:
 - `limb:setSegmentPivotOffset(segIdx, pox, poy, localOffset)`: actualiza `pivotOffsetX`, `pivotOffsetY` en caliente propagando el cambio a los segmentos siguientes.
 - `limb:setSegmentLocalOffset(segIdx, isLocal)`: alterna entre modo local (`true`) y mundo (`false`) para un segmento.
 - `limb:getSegmentOffset(segIdx)`: devuelve `offsetX, offsetY, localOffset, pivotOffsetX, pivotOffsetY` (y `limb:getSegmentState(segIdx)` incluye además `jointInX/Y` y `endPivotX/Y`).
-- `limb:setMultiTextureEnabled(bool)`: conmuta entre variantes por ángulo (`front`, `angled`, `side`, `smear`) y textura única (`single`).
+- `limb:setSegmentVariantConfig(segRef, variant, cfgOrAngle)` / `limb:setSegmentVariantAngles(segRef, map)`: configura en caliente la textura y/o ángulo asociado a `"single"`, `"front"`, `"angled"` o `"side"` (o la textura de `"smear"`).
+- `limb:setSegmentPoseVariant(segRef, variant, transitionConfig)` (o `Limb.setSegmentPoseVariant(limb, segRef, variant, transitionConfig)`): inicia el cambio hacia la variante `"single"`, `"front"`, `"angled"` o `"side"` usando su ángulo configurado. Si `duration > 0` (por defecto `transitionDuration`), muestra `smear` **únicamente** mientras dura la transición y al finalizar desactiva `smear`, aplica la textura definitiva de la variante y fija la rotación asignada; si `duration == 0`, aplica ángulo y textura al instante sin pasar por `smear`.
+- `limb:isTransitioning(segRef)` / `limb:isSmearActive(segRef)`: consultan si hay una transición activa o si `smear` está visible exclusivamente por una transición en curso (movimientos rápidos, impulsos o `swingBurst` **nunca** activan `smear`).
+- `limb:setMultiTextureEnabled(bool)`: conmuta entre variantes de pose (`front`, `angled`, `side`) y textura única (`single`).
 - `limb:setSegmentAsymmetry(segIdx, sideAScale, sideBScale)`: ajusta volumen asimétrico en caliente.
 - `limb:setTargetAngle(segIdx, angle)`: cambia el ángulo objetivo del pivote (acotado entre `minAngle` y `maxAngle`).
 - `limb:impulse(segIdx, angularImpulse, massImpulseX, massImpulseY)`: aplica impulso angular y de masa lateral.
-- `limb:swingBurst(angImp1, angImp2, smearDur)`: sacudida combinada que dispara el *smear frame*.
+- `limb:swingBurst(angImp1, angImp2)`: sacudida combinada del hueso y masas laterales (sin activar `smear`).
 
 ---
 
