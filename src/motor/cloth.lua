@@ -3732,52 +3732,59 @@ function Cloth:draw(debugMode)
         end
     end
 
-    love.graphics.setLineWidth(1.3)
     local linkDark = (self.wetDarkenFactor or 0.48) * 0.85
-    for _, link in ipairs(self.links) do
-        if (not link.broken) and (link.kind == "struct" or link.kind == "border") then
-            local tension = clamp((link.strain - 1.0) / 0.65, 0, 1)
-            local bc = self.borderColor
-            if debugMode and link.collidable then
-                if link.lastContact then
-                    love.graphics.setColor(1.0, 0.72, 0.28, 0.96)
-                else
-                    love.graphics.setColor(0.36, 0.95, 0.80, 0.85)
-                end
-            else
-                local avgW = ((link.a.wetness or 0) + (link.b.wetness or 0)) * 0.5
-                local shade = clamp(1.0 - avgW * linkDark, 0.16, 1.0)
-                local baseAlpha = link.isBorder and (0.52 + tension * 0.42) or (0.28 + tension * 0.50)
-                love.graphics.setColor(
-                    (bc[1] + (1 - bc[1]) * tension) * shade,
-                    (bc[2] * (1 - tension * 0.45)) * shade,
-                    (bc[3] * (1 - tension * 0.55)) * shade,
-                    (debugMode and not link.collidable) and 0.22 or baseAlpha
-                )
-            end
-            love.graphics.line(link.a.x, link.a.y, link.b.x, link.b.y)
-        end
-    end
-
-    for _, node in ipairs(self.nodes) do
-        if node.snag then
-            love.graphics.setColor(1.0, 0.72, 0.28, 0.92)
-            love.graphics.circle("fill", node.x, node.y, 4.5)
-            love.graphics.setColor(0.08, 0.10, 0.14, 0.95)
-            love.graphics.setLineWidth(1.4)
-            love.graphics.circle("line", node.x, node.y, 4.5)
-        elseif node.pinned then
-            love.graphics.setColor(0.38, 0.94, 1.0, 0.95)
-            love.graphics.rectangle("fill", node.x - 4, node.y - 4, 8, 8)
-            love.graphics.setColor(0.08, 0.10, 0.14, 0.95)
+    if not debugMode then
+        local bc = self.borderColor
+        local borderAlpha = (type(bc) == "table") and ((bc[4] ~= nil) and bc[4] or 1.0) or 0
+        if borderAlpha > 0 then
             love.graphics.setLineWidth(1.3)
-            love.graphics.rectangle("line", node.x - 4, node.y - 4, 8, 8)
+            for _, link in ipairs(self.links) do
+                if (not link.broken) and link.isBorder then
+                    local avgW = ((link.a.wetness or 0) + (link.b.wetness or 0)) * 0.5
+                    local shade = clamp(1.0 - avgW * linkDark, 0.16, 1.0)
+                    love.graphics.setColor(
+                        (bc[1] or 1) * shade,
+                        (bc[2] or 1) * shade,
+                        (bc[3] or 1) * shade,
+                        borderAlpha
+                    )
+                    love.graphics.line(link.a.x, link.a.y, link.b.x, link.b.y)
+                end
+            end
         end
-    end
+    else
+        love.graphics.setLineWidth(1.3)
+        for _, link in ipairs(self.links) do
+            if (not link.broken) and (link.kind == "struct" or link.kind == "border") then
+                local tension = clamp((link.strain - 1.0) / 0.65, 0, 1)
+                local bc = self.borderColor or { 0.56, 0.84, 1.0, 0.95 }
+                if link.collidable then
+                    if link.lastContact then
+                        love.graphics.setColor(1.0, 0.72, 0.28, 0.96)
+                    else
+                        love.graphics.setColor(0.36, 0.95, 0.80, 0.85)
+                    end
+                else
+                    local avgW = ((link.a.wetness or 0) + (link.b.wetness or 0)) * 0.5
+                    local shade = clamp(1.0 - avgW * linkDark, 0.16, 1.0)
+                    love.graphics.setColor(
+                        (bc[1] + (1 - bc[1]) * tension) * shade,
+                        (bc[2] * (1 - tension * 0.45)) * shade,
+                        (bc[3] * (1 - tension * 0.55)) * shade,
+                        0.22
+                    )
+                end
+                love.graphics.line(link.a.x, link.a.y, link.b.x, link.b.y)
+            end
+        end
 
-    if debugMode then
         for _, node in ipairs(self.nodes) do
             if node.snag then
+                love.graphics.setColor(1.0, 0.72, 0.28, 0.92)
+                love.graphics.circle("fill", node.x, node.y, 4.5)
+                love.graphics.setColor(0.08, 0.10, 0.14, 0.95)
+                love.graphics.setLineWidth(1.4)
+                love.graphics.circle("line", node.x, node.y, 4.5)
                 love.graphics.setColor(1.0, 0.68, 0.24, 0.95)
                 love.graphics.circle("line", node.x, node.y, 8)
                 love.graphics.print(string.format("snag %.0f%%", clamp(node.snag.effort / node.snag.releaseEffort, 0, 1) * 100),
@@ -3786,6 +3793,11 @@ function Cloth:draw(debugMode)
                 love.graphics.setColor(0.36, 0.96, 0.80, 0.95)
                 love.graphics.circle("fill", node.x, node.y, 5.5)
             elseif node.pinned then
+                love.graphics.setColor(0.38, 0.94, 1.0, 0.95)
+                love.graphics.rectangle("fill", node.x - 4, node.y - 4, 8, 8)
+                love.graphics.setColor(0.08, 0.10, 0.14, 0.95)
+                love.graphics.setLineWidth(1.3)
+                love.graphics.rectangle("line", node.x - 4, node.y - 4, 8, 8)
                 love.graphics.setColor(0.38, 0.94, 1.0, 0.95)
                 love.graphics.circle("line", node.x, node.y, 6.5)
             elseif node.collidable then

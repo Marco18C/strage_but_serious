@@ -60,6 +60,8 @@ Cada visual del motor se solicita por **clave** mediante `Assets.get(key, width,
 | `"limb_segment"` | Variante normal de segmento de extremidad | `sideTag`, `sideAScale`, `sideBScale` |
 | `"limb_smear"` | Variante *smear* de movimiento rápido | `bgColor`, `borderColor`, `accentColor` |
 | `"cloth_fabric"` | Textura base de prenda/malla | `bgColor`, `borderColor`, `accentColor` |
+| `"hand_palm"` | Textura base de la palma de la mano | `bgColor`, `borderColor`, `accentColor` |
+| `"hand_finger"` | Textura de dedo extendido o contraído | `state = "extended" \| "contracted"`, `bgColor`, `borderColor`, `accentColor` |
 
 > [!TIP]
 > Precalienta texturas al construir la escena usando `Assets.preload({ { key = "...", width = ..., height = ..., opts = { ... } }, ... })` para evitar crear *Canvas* en el primer fotograma de interacción. Si añades PNGs en disco en tiempo de ejecución, llama `Assets.clearCache()`.
@@ -909,7 +911,13 @@ hand:isFingerContracted("q") -- true si el dedo está contraído
 hand:getExtendedCount()      -- cantidad de dedos extendidos [0..5]
 hand:getClosedCount()        -- 5 - getExtendedCount()
 hand:getActiveFingers()      -- lista ordenada de dedos extendidos, ej. { "w", "e" }
+hand:setPalmTexture(key, opts, w, h)
+hand:setFingerTextures(fingerKey, extendedKey, contractedKey, opts)
+hand:getFingerTextureKey(fingerKey)
+hand:setFingerAngle(fingerKey, rad)
 ```
+
+- **Rotación y texturas cargables de mano/dedos:** el pulgar (`q`) conserva su rotación lateral (`-0.66` rad) y los otros cuatro dedos (`w`, `e`, `r`, `t`) apuntan todos hacia adelante (`0.00` rad). Cada dedo carga dos texturas desde `assets/sprites/` (`hand_finger_<q|w|e|r|t>_extended.png` y `hand_finger_<q|w|e|r|t>_contracted.png`) y la palma carga `hand_palm.png` (todas configurables mediante `opts.palmSpriteKey` / `opts.fingerTextures` en `Hand.new` y con *placeholders* procedurales automáticos si el PNG no existe).
 
 ### 8.2 Menú inicial `KeybindSetup` y guardado persistente
 

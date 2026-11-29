@@ -328,6 +328,39 @@ local function createPlaceholderCanvas(key, w, h, opts)
         love.graphics.setColor(border[1], border[2], border[3], border[4] or 0.94)
         love.graphics.setLineWidth(2.2)
         love.graphics.rectangle("line", pad, pad, w - pad * 2, h - pad * 2, radius, radius)
+    elseif shape == "hand_palm" then
+        local cx, cy = w * 0.5, h * 0.5
+        local r = math.min(w, h) * 0.5 - pad
+        love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or 0.94)
+        love.graphics.circle("fill", cx, cy, r)
+        love.graphics.setColor(accent[1], accent[2], accent[3], 0.16)
+        love.graphics.circle("fill", cx, cy - r * 0.14, r * 0.68)
+        love.graphics.setColor(border[1], border[2], border[3], border[4] or 0.95)
+        love.graphics.setLineWidth(2.2)
+        love.graphics.circle("line", cx, cy, r)
+    elseif shape == "hand_finger" then
+        local isExt = (opts.state ~= "contracted")
+        local fw = w - pad * 2
+        local fh = h - pad * 2
+        local rad = math.min(fw * 0.48, fh * 0.35)
+        love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or (isExt and 0.95 or 0.88))
+        love.graphics.rectangle("fill", pad, pad, fw, fh, rad, rad)
+        if isExt then
+            love.graphics.setColor(accent[1], accent[2], accent[3], 0.24)
+            love.graphics.ellipse("fill", w * 0.5, pad + rad * 0.85, fw * 0.30, rad * 0.48)
+            love.graphics.setColor(accent[1], accent[2], accent[3], 0.35)
+            love.graphics.setLineWidth(1.4)
+            love.graphics.line(pad + 4, h * 0.55, w - pad - 4, h * 0.55)
+        else
+            love.graphics.setColor(0.05, 0.08, 0.12, 0.38)
+            love.graphics.rectangle("fill", pad + 2, pad + fh * 0.48, fw - 4, fh * 0.34, 4, 4)
+            love.graphics.setColor(border[1], border[2], border[3], 0.55)
+            love.graphics.setLineWidth(1.5)
+            love.graphics.line(pad + 3, h * 0.46, w - pad - 3, h * 0.46)
+        end
+        love.graphics.setColor(border[1], border[2], border[3], border[4] or 0.95)
+        love.graphics.setLineWidth(1.8)
+        love.graphics.rectangle("line", pad, pad, fw, fh, rad, rad)
     else
         local radius = (shape == "rounded") and math.min(14, math.min(w, h) * 0.18) or 0
         love.graphics.setColor(bg[1], bg[2], bg[3], bg[4] or 0.95)
@@ -339,18 +372,20 @@ local function createPlaceholderCanvas(key, w, h, opts)
         love.graphics.rectangle("line", pad, pad, w - pad * 2, h - pad * 2, radius, radius)
     end
 
-    -- Draw sprite key label cleanly at bottom, top, or center
-    love.graphics.setFont(w >= 110 and cachedFont13 or cachedFont11)
-    local labelY = h * 0.5 - 7
-    if shape == "face" or shape == "cavity_back" or shape == "body_mesh" or shape == "cloth_fabric" then
-        labelY = h - 22
-    elseif shape == "cavity_front" then
-        labelY = 8
+    -- Draw sprite key label cleanly at bottom, top, or center (skip for compact hand parts)
+    if shape ~= "hand_palm" and shape ~= "hand_finger" then
+        love.graphics.setFont(w >= 110 and cachedFont13 or cachedFont11)
+        local labelY = h * 0.5 - 7
+        if shape == "face" or shape == "cavity_back" or shape == "body_mesh" or shape == "cloth_fabric" then
+            labelY = h - 22
+        elseif shape == "cavity_front" then
+            labelY = 8
+        end
+        love.graphics.setColor(0.05, 0.07, 0.10, 0.72)
+        love.graphics.rectangle("fill", 8, labelY - 2, w - 16, 17, 4, 4)
+        love.graphics.setColor(0.92, 0.96, 1.0, 0.95)
+        love.graphics.printf(tostring(key), 10, labelY, w - 20, "center")
     end
-    love.graphics.setColor(0.05, 0.07, 0.10, 0.72)
-    love.graphics.rectangle("fill", 8, labelY - 2, w - 16, 17, 4, 4)
-    love.graphics.setColor(0.92, 0.96, 1.0, 0.95)
-    love.graphics.printf(tostring(key), 10, labelY, w - 20, "center")
 
     love.graphics.pop()
 

@@ -1,16 +1,18 @@
 local Spring = require("src.motor.spring")
+local Assets = require("src.assets")
 
 local Hand = {}
 Hand.__index = Hand
 
 local FINGER_ORDER = { "q", "w", "e", "r", "t" }
 local FINGER_LABELS = { q = "Q", w = "W", e = "E", r = "R", t = "T" }
+-- Pulgar (q) conserva su ángulo lateral (-0.66); los otros cuatro dedos apuntan hacia adelante (0.00)
 local FINGER_ANGLES = {
     q = -0.66,
-    w = -0.30,
+    w = 0.00,
     e = 0.00,
-    r = 0.30,
-    t = 0.64
+    r = 0.00,
+    t = 0.00
 }
 local FINGER_LENGTHS = {
     q = 38,
@@ -19,12 +21,19 @@ local FINGER_LENGTHS = {
     r = 49,
     t = 40
 }
+local FINGER_WIDTHS = {
+    q = 18,
+    w = 15,
+    e = 16,
+    r = 15,
+    t = 13
+}
 local FINGER_BASE_OFFSETS = {
     q = { x = -22, y = 4 },
-    w = { x = -11, y = -8 },
-    e = { x = 0, y = -11 },
-    r = { x = 11, y = -8 },
-    t = { x = 22, y = -2 }
+    w = { x = -15, y = -9 },
+    e = { x = -5, y = -12 },
+    r = { x = 6, y = -11 },
+    t = { x = 16, y = -7 }
 }
 
 local function clamp(v, lo, hi)
@@ -92,8 +101,11 @@ function Hand.new(opts)
     local startX = opts.x or 640
     local startY = opts.y or 360
 
+    local customAngles = opts.fingerAngles or {}
+    local customTex = opts.fingerTextures or {}
     local fingers = {}
     for _, key in ipairs(FINGER_ORDER) do
+        local fTex = customTex[key] or {}
         fingers[key] = {
             key = key,
             label = FINGER_LABELS[key],
@@ -109,9 +121,15 @@ function Hand.new(opts)
                 minValue = 0,
                 maxValue = 1
             }),
-            angle = FINGER_ANGLES[key],
+            angle = (customAngles[key] ~= nil) and customAngles[key] or FINGER_ANGLES[key],
             length = FINGER_LENGTHS[key],
-            baseOffset = FINGER_BASE_OFFSETS[key]
+            width = FINGER_WIDTHS[key] or 15,
+            baseOffset = FINGER_BASE_OFFSETS[key],
+            textures = {
+                extended = fTex.extended or ("hand_finger_" .. key .. "_extended"),
+                contracted = fTex.contracted or ("hand_finger_" .. key .. "_contracted")
+            },
+            textureOpts = fTex.opts or nil
         }
     end
 
@@ -155,9 +173,73 @@ function Hand.new(opts)
         fingerOrder = FINGER_ORDER,
         fingerBindings = {},
         inputToFinger = {},
-        mouseButtonHeld = false
+        mouseButtonHeld = false,
+        palmSpriteKey = opts.palmSpriteKey or opts.handSpriteKey or "hand_palm",
+        palmSpriteOpts = opts.palmSpriteOpts or opts.handSpriteOpts or nil,
+        palmWidth = opts.palmWidth or 52,
+        palmHeight = opts.palmHeight or 52,
+        palmOffsetX = opts.palmOffsetX or 0,
+        palmOffsetY = opts.palmOffsetY or 8
     }, Hand)
     self:setFingerBindings(opts.fingerBindings or FINGER_ORDER)
+    return self
+end
+
+function Hand:setPalmTexture(spriteKey, spriteOpts, width, height)
+    if spriteKey ~= nil then
+        self.palmSpriteKey = spriteKey
+    end
+    if spriteOpts ~= nil then
+        self.palmSpriteOpts = spriteOpts
+    end
+    if width ~= nil then
+        self.palmWidth = math.max(8, width)
+    end
+    if height ~= nil then
+        self.palmHeight = math.max(8, height)
+    end
+    return self
+end
+
+function Hand:setFingerTextures(key, extendedKey, contractedKey, opts)
+    local f = self.fingers[key]
+    if not f and self.inputToFinger[key] then
+        f = self.fingers[self.inputToFinger[key]]
+    end
+    if not f then
+        return self
+    end
+    if extendedKey ~= nil then
+        f.textures.extended = extendedKey
+    end
+    if contractedKey ~= nil then
+        f.textures.contracted = contractedKey
+    end
+    if opts ~= nil then
+        f.textureOpts = opts
+    end
+    return self
+end
+
+function Hand:getFingerTextureKey(key)
+    local f = self.fingers[key]
+    if not f and self.inputToFinger[key] then
+        f = self.fingers[self.inputToFinger[key]]
+    end
+    if not f then
+        return nil
+    end
+    return f.active and f.textures.extended or f.textures.contracted
+end
+
+function Hand:setFingerAngle(key, angleRad)
+    local f = self.fingers[key]
+    if not f and self.inputToFinger[key] then
+        f = self.fingers[self.inputToFinger[key]]
+    end
+    if f and angleRad ~= nil then
+        f.angle = angleRad
+    end
     return self
 end
 
@@ -577,48 +659,78 @@ function Hand:draw(debugMode)
         love.graphics.circle("line", cx, cy, 12)
     end
 
-    -- Draw 5 spring-articulated fingers
+    -- Draw 5 spring-articulated fingers using per-finger extended/contracted loadable textures
     for _, key in ipairs(self.fingerOrder) do
         local f = self.fingers[key]
         local tx, ty, bx, by = self:getFingerTip(key)
         local isExt = f.active
+        local reach = 14 + f.length * f.extension
+        local targetW = (f.width or 15) * liftScale
+        local targetH = math.max(16, (reach + 6) * liftScale)
+        local texKey = isExt and f.textures.extended or f.textures.contracted
+        local baseW = math.max(12, math.floor((f.width or 15) + 0.5))
+        local baseH = math.max(18, math.floor((isExt and (f.length + 18) or 26) + 0.5))
 
-        -- Finger shaft
-        love.graphics.setLineWidth(isExt and 9 or 7)
+        local drawable = Assets.get(texKey, baseW, baseH, f.textureOpts or {
+            shape = "hand_finger",
+            state = isExt and "extended" or "contracted",
+            bgTag = isExt and "ext" or "con",
+            bgColor = isExt and { 0.42, 0.78, 0.98, 0.96 } or { 0.34, 0.42, 0.54, 0.90 },
+            borderColor = isExt and { 0.74, 0.92, 1.0, 0.96 } or { 0.50, 0.60, 0.74, 0.92 },
+            accentColor = { 0.72, 0.96, 1.0, 0.95 }
+        })
+        local dw, dh = drawable:getDimensions()
+
         if isExt and self.inContact then
-            love.graphics.setColor(0.34, 0.92, 0.76, 0.95)
+            love.graphics.setColor(0.76, 1.0, 0.92, 1)
         elseif isExt then
-            love.graphics.setColor(0.45, 0.80, 1.0, 0.95)
+            love.graphics.setColor(1, 1, 1, 1)
         else
-            love.graphics.setColor(0.38, 0.45, 0.56, 0.85)
+            love.graphics.setColor(0.88, 0.92, 0.98, 0.94)
         end
-        love.graphics.line(bx, by, tx, ty)
+        love.graphics.draw(
+            drawable,
+            bx,
+            by,
+            f.angle,
+            targetW / dw,
+            targetH / dh,
+            dw * 0.5,
+            dh
+        )
 
-        -- Fingertip pad
-        love.graphics.circle("fill", tx, ty, isExt and 6.5 or 4.5)
-        love.graphics.setColor(0.08, 0.11, 0.16, 0.9)
-        love.graphics.setLineWidth(1.5)
-        love.graphics.circle("line", tx, ty, isExt and 6.5 or 4.5)
-
-        -- Key badge near knuckle/tip
+        -- Key badge near tip
         love.graphics.setColor(0.95, 0.98, 1.0, isExt and 1.0 or 0.6)
         love.graphics.print(f.label, tx - 4, ty - 20)
     end
 
-    -- Palm body
+    -- Palm body using loadable hand texture
     love.graphics.push()
     love.graphics.translate(self.x, self.y)
     love.graphics.scale(liftScale, liftScale)
-    if self.inContact then
-        love.graphics.setColor(0.20, 0.42, 0.44, 0.92)
-    else
-        love.graphics.setColor(0.20, 0.27, 0.38, 0.90)
-    end
-    love.graphics.circle("fill", 0, 8, 22)
 
-    love.graphics.setColor(self.inContact and { 0.36, 0.96, 0.78, 0.98 } or { 0.56, 0.76, 0.98, 0.90 })
-    love.graphics.setLineWidth(2.2)
-    love.graphics.circle("line", 0, 8, 22)
+    local palmDrawable = Assets.get(self.palmSpriteKey, self.palmWidth, self.palmHeight, self.palmSpriteOpts or {
+        shape = "hand_palm",
+        bgColor = { 0.20, 0.27, 0.38, 0.92 },
+        borderColor = { 0.56, 0.76, 0.98, 0.94 },
+        accentColor = { 0.45, 0.84, 1.0, 0.92 }
+    })
+    local pdw, pdh = palmDrawable:getDimensions()
+    if self.inContact then
+        love.graphics.setColor(0.78, 1.0, 0.94, 1)
+    else
+        love.graphics.setColor(1, 1, 1, 1)
+    end
+    love.graphics.draw(
+        palmDrawable,
+        self.palmOffsetX,
+        self.palmOffsetY,
+        0,
+        self.palmWidth / pdw,
+        self.palmHeight / pdh,
+        pdw * 0.5,
+        pdh * 0.5
+    )
 
     -- Z depth indicator bar inside palm
     love.graphics.setColor(0.08, 0.11, 0.16, 0.85)

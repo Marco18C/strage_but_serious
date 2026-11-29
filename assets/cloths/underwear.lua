@@ -75,6 +75,6 @@ return {
 
     -- Apariencia visual
     color = { 0.22, 0.46, 0.72, 1 },
-    borderColor = { 0.56, 0.86, 1.0, 1 },
+    borderColor = { 0, 0.1, .1, 1 },
     accentColor = { 0.48, 0.94, 0.88, 1 }
 }
