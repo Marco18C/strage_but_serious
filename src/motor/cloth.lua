@@ -2008,15 +2008,272 @@ local function pointInTriangle(px, py, ax, ay, bx, by, cx, cy)
     return (u >= -0.02) and (v >= -0.02) and (u + v <= 1.02)
 end
 
+local function isNodeActive(node)
+    return node ~= nil and node.active ~= false
+end
+
 local function isQuadIntact(q)
-    return (not q.topLink.broken)
+    return isNodeActive(q.tl)
+        and isNodeActive(q.tr)
+        and isNodeActive(q.bl)
+        and isNodeActive(q.br)
+        and (not q.topLink.broken)
         and (not q.botLink.broken)
         and (not q.leftLink.broken)
         and (not q.rightLink.broken)
 end
 
 local function isTriIntact(tri)
-    return (not tri.e1.broken) and (not tri.e2.broken) and (not tri.e3.broken)
+    return isNodeActive(tri.a)
+        and isNodeActive(tri.b)
+        and isNodeActive(tri.c)
+        and (not tri.e1.broken)
+        and (not tri.e2.broken)
+        and (not tri.e3.broken)
+end
+
+local function hasIntactLinkBetween(cloth, a, b)
+    for _, link in ipairs(cloth.links) do
+        if (not link.broken) and ((link.a == a and link.b == b) or (link.a == b and link.b == a)) then
+            return true
+        end
+    end
+    return false
+end
+
+local function collectIntactNeighbors(cloth, centerNode)
+    local out = {}
+    if not isNodeActive(centerNode) then
+        return out
+    end
+    local seen = { [centerNode] = true }
+    for _, link in ipairs(cloth.links) do
+        if not link.broken then
+            local other = nil
+            if link.a == centerNode then
+                other = link.b
+            elseif link.b == centerNode then
+                other = link.a
+            end
+            if isNodeActive(other) and not seen[other] then
+                seen[other] = true
+                out[#out + 1] = other
+            end
+        end
+    end
+    return out
+end
+
+local function scanIntactGeometry(cloth, x, y, radius, collectAll)
+    if (not cloth.visible) or (#cloth.nodes == 0) then
+        return nil, nil
+    end
+
+    local r = math.max(0, radius or 0)
+    local rSq = r * r
+
+    -- Fast global AABB early-OUT rejection ONLY (never used as positive hit)
+    local minX, maxX = math.huge, -math.huge
+    local minY, maxY = math.huge, -math.huge
+    for _, n in ipairs(cloth.nodes) do
+        if isNodeActive(n) then
+            if n.x < minX then minX = n.x end
+            if n.x > maxX then maxX = n.x end
+            if n.y < minY then minY = n.y end
+            if n.y > maxY then maxY = n.y end
+        end
+    end
+    if minX == math.huge or x < (minX - r) or x > (maxX + r) or y < (minY - r) or y > (maxY + r) then
+        return nil, nil
+    end
+
+    local candidates = collectAll and {} or nil
+    local seenNodes = collectAll and {} or nil
+    local function addCandidate(n)
+        if isNodeActive(n) and not seenNodes[n] then
+            seenNodes[n] = true
+            candidates[#candidates + 1] = n
+        end
+    end
+
+    -- 1. Check intact quads and triangles
+    local hitCell = nil
+    local cellKind = nil
+    local cellBestNode = nil
+    local cellBestDistSq = math.huge
+
+    for _, q in ipairs(cloth.quadLinks) do
+        if isQuadIntact(q) then
+            local tl, tr, br, bl = q.tl, q.tr, q.br, q.bl
+            local qMinX = math.min(tl.x, tr.x, br.x, bl.x)
+            local qMaxX = math.max(tl.x, tr.x, br.x, bl.x)
+            local qMinY = math.min(tl.y, tr.y, br.y, bl.y)
+            local qMaxY = math.max(tl.y, tr.y, br.y, bl.y)
+            if x >= qMinX and x <= qMaxX and y >= qMinY and y <= qMaxY then
+                if pointInTriangle(x, y, tl.x, tl.y, tr.x, tr.y, br.x, br.y)
+                    or pointInTriangle(x, y, tl.x, tl.y, br.x, br.y, bl.x, bl.y) then
+                    hitCell = q
+                    cellKind = "quad"
+                    local corners = { tl, tr, br, bl }
+                    for _, cn in ipairs(corners) do
+                        local dSq = (cn.x - x) ^ 2 + (cn.y - y) ^ 2
+                        if dSq < cellBestDistSq then
+                            cellBestDistSq = dSq
+                            cellBestNode = cn
+                        end
+                        if collectAll then
+                            addCandidate(cn)
+                        end
+                    end
+                    break
+                end
+            end
+        end
+    end
+
+    if not hitCell then
+        for _, tri in ipairs(cloth.triLinks) do
+            if isTriIntact(tri) then
+                local a, b, c = tri.a, tri.b, tri.c
+                local tMinX = math.min(a.x, b.x, c.x)
+                local tMaxX = math.max(a.x, b.x, c.x)
+                local tMinY = math.min(a.y, b.y, c.y)
+                local tMaxY = math.max(a.y, b.y, c.y)
+                if x >= tMinX and x <= tMaxX and y >= tMinY and y <= tMaxY then
+                    if pointInTriangle(x, y, a.x, a.y, b.x, b.y, c.x, c.y) then
+                        hitCell = tri
+                        cellKind = "tri"
+                        local corners = { a, b, c }
+                        for _, cn in ipairs(corners) do
+                            local dSq = (cn.x - x) ^ 2 + (cn.y - y) ^ 2
+                            if dSq < cellBestDistSq then
+                                cellBestDistSq = dSq
+                                cellBestNode = cn
+                            end
+                            if collectAll then
+                                addCandidate(cn)
+                            end
+                        end
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    if hitCell and not collectAll then
+        return {
+            kind = "cell",
+            cellKind = cellKind,
+            cell = hitCell,
+            node = cellBestNode,
+            distSq = cellBestDistSq,
+            dist = math.sqrt(cellBestDistSq)
+        }, nil
+    end
+
+    -- 2. Check active non-broken links within radius
+    local bestLink = nil
+    local bestLinkDistSq = math.huge
+    local bestLinkNode = nil
+
+    if r > 0 then
+        for _, link in ipairs(cloth.links) do
+            if not link.broken then
+                local a, b = link.a, link.b
+                if isNodeActive(a) and isNodeActive(b) then
+                    local lMinX = math.min(a.x, b.x) - r
+                    local lMaxX = math.max(a.x, b.x) + r
+                    local lMinY = math.min(a.y, b.y) - r
+                    local lMaxY = math.max(a.y, b.y) + r
+                    if x >= lMinX and x <= lMaxX and y >= lMinY and y <= lMaxY then
+                        local cx, cy = closestPointOnSegment(x, y, a.x, a.y, b.x, b.y)
+                        local dSq = (cx - x) ^ 2 + (cy - y) ^ 2
+                        if dSq <= rSq then
+                            if collectAll then
+                                addCandidate(a)
+                                addCandidate(b)
+                            end
+                            if dSq < bestLinkDistSq then
+                                bestLinkDistSq = dSq
+                                bestLink = link
+                                local dASq = (a.x - x) ^ 2 + (a.y - y) ^ 2
+                                local dBSq = (b.x - x) ^ 2 + (b.y - y) ^ 2
+                                bestLinkNode = (dASq <= dBSq) and a or b
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    -- 3. Check individual active nodes within radius
+    local bestNode = nil
+    local bestNodeDistSq = math.huge
+    if r > 0 then
+        for _, n in ipairs(cloth.nodes) do
+            if isNodeActive(n) then
+                local dSq = (n.x - x) ^ 2 + (n.y - y) ^ 2
+                if dSq <= rSq then
+                    if collectAll then
+                        addCandidate(n)
+                    end
+                    if dSq < bestNodeDistSq then
+                        bestNodeDistSq = dSq
+                        bestNode = n
+                    end
+                end
+            end
+        end
+    end
+
+    local hitInfo = nil
+    if hitCell then
+        hitInfo = {
+            kind = "cell",
+            cellKind = cellKind,
+            cell = hitCell,
+            node = cellBestNode,
+            distSq = cellBestDistSq,
+            dist = math.sqrt(cellBestDistSq)
+        }
+    elseif bestNode and bestNodeDistSq <= bestLinkDistSq then
+        hitInfo = {
+            kind = "node",
+            node = bestNode,
+            distSq = bestNodeDistSq,
+            dist = math.sqrt(bestNodeDistSq)
+        }
+    elseif bestLink then
+        hitInfo = {
+            kind = "link",
+            link = bestLink,
+            node = bestLinkNode,
+            distSq = bestLinkDistSq,
+            dist = math.sqrt(bestLinkDistSq)
+        }
+    end
+
+    if not hitInfo then
+        return nil, nil
+    end
+
+    if collectAll then
+        if #candidates > 1 then
+            table.sort(candidates, function(a, b)
+                local dA = (a.x - x) ^ 2 + (a.y - y) ^ 2
+                local dB = (b.x - x) ^ 2 + (b.y - y) ^ 2
+                if math.abs(dA - dB) > 1e-6 then
+                    return dA < dB
+                end
+                return (a.id or 0) < (b.id or 0)
+            end)
+        end
+        return hitInfo, candidates
+    end
+
+    return hitInfo, nil
 end
 
 function Cloth:setWetnessConfig(opts)
@@ -2055,31 +2312,22 @@ function Cloth:getWetnessConfig()
     }
 end
 
+function Cloth:hitTest(x, y, radius)
+    local hitInfo = scanIntactGeometry(self, x, y, radius, false)
+    return (hitInfo ~= nil), hitInfo
+end
+
+function Cloth:findGrabbableNodes(x, y, radius)
+    local hitInfo, candidates = scanIntactGeometry(self, x, y, radius, true)
+    if (not hitInfo) or (not candidates) or #candidates == 0 then
+        return nil, nil
+    end
+    return candidates, hitInfo
+end
+
 function Cloth:hitTestPoint(wx, wy, pad)
-    for _, q in ipairs(self.quadLinks) do
-        if isQuadIntact(q) then
-            local tl, tr, br, bl = q.tl, q.tr, q.br, q.bl
-            if pointInTriangle(wx, wy, tl.x, tl.y, tr.x, tr.y, br.x, br.y)
-                or pointInTriangle(wx, wy, tl.x, tl.y, br.x, br.y, bl.x, bl.y) then
-                return true
-            end
-        end
-    end
-    for _, tri in ipairs(self.triLinks) do
-        if isTriIntact(tri) then
-            if pointInTriangle(wx, wy, tri.a.x, tri.a.y, tri.b.x, tri.b.y, tri.c.x, tri.c.y) then
-                return true
-            end
-        end
-    end
-    local r = (pad or 0) + self.nodeRadius
-    local rSq = r * r
-    for _, n in ipairs(self.nodes) do
-        if (n.x - wx) ^ 2 + (n.y - wy) ^ 2 <= rSq then
-            return true
-        end
-    end
-    return false
+    local hit = self:hitTest(wx, wy, (pad or 0) + self.nodeRadius)
+    return hit == true
 end
 
 function Cloth:applyWetness(wx, wy, radius, amount)
@@ -2326,16 +2574,8 @@ function Cloth:getCentroid()
 end
 
 function Cloth:containsPoint(px, py, pad)
-    local p = pad or 24
-    local minX, maxX = math.huge, -math.huge
-    local minY, maxY = math.huge, -math.huge
-    for _, n in ipairs(self.nodes) do
-        if n.x < minX then minX = n.x end
-        if n.x > maxX then maxX = n.x end
-        if n.y < minY then minY = n.y end
-        if n.y > maxY then maxY = n.y end
-    end
-    return px >= (minX - p) and px <= (maxX + p) and py >= (minY - p) and py <= (maxY + p)
+    local hit = self:hitTest(px, py, pad or self.grabRadius or 24)
+    return hit == true
 end
 
 function Cloth:isGrabbed()
@@ -2677,20 +2917,17 @@ function Cloth:acquireHandGrab(hand, canGrab)
     local cx, cy = hand:getContactPoint()
 
     if not self.grabbedNode then
-        local bestNode = nil
-        local bestDistSq = self.grabRadius * self.grabRadius
-        for _, node in ipairs(self.nodes) do
-            local dSq = (node.x - cx) ^ 2 + (node.y - cy) ^ 2
-            if dSq <= bestDistSq then
-                bestDistSq = dSq
-                bestNode = node
-            end
-        end
+        local candidates = self:findGrabbableNodes(cx, cy, self.grabRadius)
+        local bestNode = candidates and candidates[1] or nil
         if bestNode then
             self.grabbedNode = bestNode
-            self.grabCluster = {}
-            for _, nb in ipairs(bestNode.neighbors) do
-                self.grabCluster[#self.grabCluster + 1] = nb
+            self.grabCluster = collectIntactNeighbors(self, bestNode)
+        end
+    else
+        -- Prune detached nodes if a link broke mid-drag
+        for i = #self.grabCluster, 1, -1 do
+            if not hasIntactLinkBetween(self, self.grabbedNode, self.grabCluster[i]) then
+                table.remove(self.grabCluster, i)
             end
         end
     end
@@ -3591,38 +3828,44 @@ function Cloth.updateAll(cloths, dt, ctx)
     end
     ctx = ctx or {}
     local hand = ctx.hand
-    local grabbedIdx = nil
+    local chosenCloth = nil
 
-    local sorted = {}
-    for i, c in ipairs(cloths) do
-        sorted[i] = c
-        if c:isGrabbed() then
-            grabbedIdx = c
+    for _, c in ipairs(cloths) do
+        if c:isGrabbed() and c:canHandGrab(hand) then
+            chosenCloth = c
+            break
         end
     end
-    table.sort(sorted, function(a, b)
-        return (a.zIndex or 0) > (b.zIndex or 0)
-    end)
 
-    local claimAssigned = (grabbedIdx ~= nil)
-    for _, c in ipairs(sorted) do
-        local allowGrab = false
-        if c == grabbedIdx then
-            allowGrab = true
-        elseif (not claimAssigned) and c:canHandGrab(hand) then
+    if (not chosenCloth) and hand then
+        if ctx.interactions and ctx.interactions.pickClothTarget then
+            chosenCloth = ctx.interactions:pickClothTarget(hand, cloths)
+        else
+            local sorted = {}
+            for i, c in ipairs(cloths) do
+                sorted[i] = c
+            end
+            table.sort(sorted, function(a, b)
+                return (a.zIndex or 0) > (b.zIndex or 0)
+            end)
             local cx, cy = hand:getContactPoint()
-            if c:containsPoint(cx, cy, c.grabRadius) then
-                allowGrab = true
-                claimAssigned = true
+            for _, c in ipairs(sorted) do
+                if c.visible and c:canHandGrab(hand) and c:hitTest(cx, cy, c.grabRadius) then
+                    chosenCloth = c
+                    break
+                end
             end
         end
+    end
+
+    for _, c in ipairs(cloths) do
         c:update(dt, {
             hand = hand,
             entity = ctx.entity,
             bodyMesh = ctx.bodyMesh,
             parts = ctx.parts,
             limbs = ctx.limbs,
-            canGrab = allowGrab
+            canGrab = (c == chosenCloth)
         })
     end
 end

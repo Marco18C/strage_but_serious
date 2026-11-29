@@ -58,6 +58,10 @@ function Interactions.new(opts)
         hoveredPartId = nil,
         hoveredSubRegionId = nil,
         hoveredDepth = 0,
+        hoveredClothId = nil,
+        activeGrabClothId = nil,
+        _clothCandidates = {},
+        _targetCandidates = {},
         lockedPart = nil,
         lockedSubRegion = nil,
         prevRawContactX = nil,
@@ -176,6 +180,118 @@ local function collectCandidateParts(entity, extraParts)
         return (a.zIndex or 0) > (b.zIndex or 0)
     end)
     return list
+end
+
+local function compareZDesc(a, b)
+    local za = a.zIndex or 0
+    local zb = b.zIndex or 0
+    if za ~= zb then
+        return za > zb
+    end
+    return (a._order or 0) < (b._order or 0)
+end
+
+function Interactions:pickClothTarget(hand, cloths, radiusOverride)
+    if (not hand) or (not cloths) or #cloths == 0 then
+        return nil, false, nil
+    end
+
+    -- Preserve active drag on lower/current cloth without letting upper torn pieces steal grab
+    for _, c in ipairs(cloths) do
+        if c and c.visible and c.isGrabbed and c:isGrabbed() then
+            if (not c.canHandGrab) or c:canHandGrab(hand) then
+                return c, true, nil
+            end
+        end
+    end
+
+    local candidates = self._clothCandidates
+    for i = #candidates, 1, -1 do
+        candidates[i] = nil
+    end
+    for i, c in ipairs(cloths) do
+        if c and c.visible then
+            candidates[#candidates + 1] = {
+                cloth = c,
+                zIndex = c.zIndex or 0,
+                _order = i
+            }
+        end
+    end
+    table.sort(candidates, compareZDesc)
+
+    local cx, cy = hand:getContactPoint()
+    for _, entry in ipairs(candidates) do
+        local c = entry.cloth
+        local canGrab = (not c.canHandGrab) or c:canHandGrab(hand)
+        if canGrab then
+            local r = (radiusOverride ~= nil) and radiusOverride or c.grabRadius
+            local hit, hitInfo = c:hitTest(cx, cy, r)
+            if hit then
+                return c, false, hitInfo
+            end
+        end
+    end
+
+    return nil, false, nil
+end
+
+function Interactions:pickTopTarget(x, y, cloths, parts, opts)
+    opts = opts or {}
+    local list = self._targetCandidates
+    for i = #list, 1, -1 do
+        list[i] = nil
+    end
+
+    local order = 0
+    if cloths then
+        for _, c in ipairs(cloths) do
+            if c and c.visible then
+                order = order + 1
+                list[#list + 1] = {
+                    kind = "cloth",
+                    obj = c,
+                    zIndex = c.zIndex or 0,
+                    _order = order
+                }
+            end
+        end
+    end
+    if parts then
+        for _, p in ipairs(parts) do
+            if p and p.visible then
+                order = order + 1
+                list[#list + 1] = {
+                    kind = "part",
+                    obj = p,
+                    zIndex = p.zIndex or 0,
+                    _order = order
+                }
+            end
+        end
+    end
+
+    table.sort(list, compareZDesc)
+
+    local clothRadius = opts.clothRadius
+    for _, entry in ipairs(list) do
+        if entry.kind == "cloth" then
+            local c = entry.obj
+            local r = (clothRadius ~= nil) and clothRadius or (c.grabRadius or 0)
+            local hit, hitInfo = c:hitTest(x, y, r)
+            if hit then
+                return "cloth", c, hitInfo, nil
+            end
+        else
+            local p = entry.obj
+            local hit, subId, subObj = p:hitTest(x, y)
+            if hit then
+                return "part", p, subId, subObj
+            end
+        end
+    end
+
+    return nil, nil, nil, nil
 end
 
 function Interactions:dispatch(action, part, subRegionId, subRegion, depth, hand, dt, entity)
@@ -388,7 +504,7 @@ function Interactions:applyConstraints(dt, hand, entity, extraParts)
     self.prevRawContactY = rawCy
 end
 
-function Interactions:update(dt, hand, entity, extraParts)
+function Interactions:update(dt, hand, entity, extraParts, cloths)
     local clamped = math.min(dt or 0, 0.05)
     if clamped <= 0 or not hand then
         return
@@ -398,6 +514,38 @@ function Interactions:update(dt, hand, entity, extraParts)
     local cx, cy = hand:getContactPoint()
     local parts = collectCandidateParts(entity, extraParts)
 
+    local grabbedCloth = nil
+    local hoveredCloth = nil
+    if cloths then
+        local candidates = self._clothCandidates
+        for i = #candidates, 1, -1 do
+            candidates[i] = nil
+        end
+        for i, c in ipairs(cloths) do
+            if c and c.visible then
+                if c.isGrabbed and c:isGrabbed() then
+                    grabbedCloth = c
+                end
+                candidates[#candidates + 1] = {
+                    cloth = c,
+                    zIndex = c.zIndex or 0,
+                    _order = i
+                }
+            end
+        end
+        table.sort(candidates, compareZDesc)
+        for _, entry in ipairs(candidates) do
+            local c = entry.cloth
+            if c:hitTest(cx, cy, c.grabRadius) then
+                hoveredCloth = c
+                break
+            end
+        end
+    end
+
+    self.activeGrabClothId = grabbedCloth and grabbedCloth.id or nil
+    self.hoveredClothId = hoveredCloth and hoveredCloth.id or nil
+
     local hitPart = nil
     local hitSubId = nil
     local hitSub = nil
@@ -406,14 +554,27 @@ function Interactions:update(dt, hand, entity, extraParts)
         hitPart = self.lockedPart
         hitSubId = self.lockedSubRegion.id
         hitSub = self.lockedSubRegion
-    else
+    elseif not grabbedCloth then
         for _, part in ipairs(parts) do
-            local hit, subId, subObj = part:hitTest(cx, cy)
-            if hit then
-                hitPart = part
-                hitSubId = subId
-                hitSub = subObj
-                break
+            local occludedBySolidCloth = false
+            if cloths then
+                for _, c in ipairs(cloths) do
+                    if c.visible and c.blocksPartsBelow and (c.zIndex or 0) > (part.zIndex or 0) then
+                        if c:hitTest(cx, cy, 0) then
+                            occludedBySolidCloth = true
+                            break
+                        end
+                    end
+                end
+            end
+            if not occludedBySolidCloth then
+                local hit, subId, subObj = part:hitTest(cx, cy)
+                if hit then
+                    hitPart = part
+                    hitSubId = subId
+                    hitSub = subObj
+                    break
+                end
             end
         end
     end
