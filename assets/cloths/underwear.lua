@@ -20,19 +20,27 @@ return {
 
     -- Silueta 8x11 simétrica: tirantes/hombros + escote + tronco + dobladillo
     layout = {
-        " C X N N N X C ", -- Fila 1: hombros exteriores (C) + anclajes de cuello (A)
+        " . C N N N C . ",
+        " . X N N N X . ",
         " . . N N N . . ",
-        " . . . S . . . ",
+        " . . N N N . . ",
+        " . . N N N . . ",
+        " . . X S X . . ",
     },
 
     -- Dimensiones base antes de ajustar al BodyMesh (ajustadas para mantener proporciones)
     width = 204,
-    height = 100,
+    height = 120,
 
     -- Ajustes finos por nodo "(col,row)" en coordenadas base locales:
     -- Mitad izquierda (col 1) en espejo exacto respecto a la mitad derecha (col 8).
     nodeOffsets = {
-        ["1,1"] = { 20, 3}, ["7,1"] = { -20, 3}
+        ["2,1"] = { 6, 19 }, ["3,1"] = { 0, 26 }, ["4,1"] = { 0, 30 }, ["5,1"] = { 0, 26 }, ["6,1"] = { -6, 19 },
+        ["2,2"] = { 5, 0 },  ["3,2"] = { 0, 15 }, ["4,2"] = { 0, 15 }, ["5,2"] = { 0, 15 }, ["6,2"] = { -5, 0 },
+        ["2,3"] = { 30, -3 },                                                               ["6,3"] = { -30, -3 },
+                             ["3,4"] = { 15, -3 },                     ["5,4"] = { -15, -3 },
+        --[[              ]] ["3,5"] = { 20, -3 },                     ["5,5"] = { -20, -3 },
+        --[[              ]] ["3,6"] = { 20, -5 },                     ["5,6"] = { -20, -5 },
     },
 
     -- Anclajes iniciales sobre el BodyMesh:
@@ -55,18 +63,18 @@ return {
 
     -- Dinamica de tejido resistente (no rompible)
     damping = 70.95,
-    stiffness = .98,
-    elasticity = 10.82,
+    stiffness = .0,
+    elasticity = 10000.82,
     iterations = 6,
     enableShear = true,
     breakable = true,
-    maxStretchRatio = 2.72,
+    maxStretchRatio = 200000.72,
     snagEnabled = true,
     snagReleaseEffort = 1.15,
     snagSlipDistance = 24,
 
     -- Apariencia visual
-    color = { 0.22, 0.46, 0.72, 0.92 },
-    borderColor = { 0.56, 0.86, 1.0, 0.95 },
-    accentColor = { 0.48, 0.94, 0.88, 0.92 }
+    color = { 0.22, 0.46, 0.72, 1 },
+    borderColor = { 0.56, 0.86, 1.0, 1 },
+    accentColor = { 0.48, 0.94, 0.88, 1 }
 }

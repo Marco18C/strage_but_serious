@@ -23,25 +23,24 @@ return {
         " C A . . . . A C ", -- Fila 1: hombros exteriores (C) + anclajes de cuello (A)
         " N N . . . . N N ",
         " N N . . . . N N ",
-        " N N . . . . N N ", -- Fila 2: parte superior de mangas y base curva del escote
+        " N N N . . N N N ", -- Fila 2: parte superior de mangas y base curva del escote
         " S N N N N N N S ", -- Fila 3: mangas completas y zona pectoral
-        " X N N N N N N X ", -- Fila 4: axilas recortadas y laterales superiores del tronco
-        " X N N N N N N X ", -- Fila 5: laterales medios (cintura)
-        " X N N N N N N X ", -- Fila 6: laterales bajos
-        " . N N N N N N . ", -- Fila 7: esquinas del dobladillo con mayor probabilidad de snag
+        " X N N N N N N X ", -- Fila 5: laterales bajos
+        " . N N N N N N . ", -- Fila 6: esquinas del dobladillo con mayor probabilidad de snag
         " . . . . . . . . ",
         " . . . . . . . . ",
     },
 
     -- Dimensiones base antes de ajustar al BodyMesh (ajustadas para mantener proporciones)
-    width = 224,
+    width = 160,
     height = 165,
 
     -- Ajustes finos por nodo "(col,row)" en coordenadas base locales:
     -- Mitad izquierda (col 1) en espejo exacto respecto a la mitad derecha (col 8).
     nodeOffsets = {
-        ["1,1"] = { 20, 2 },   ["1,2"] = { 20, 1 },  ["1,3"] = { 20, 2 },  ["1,4"] = { 20, 2 }, ["2,9"] = {20, 3},-- ["2,10"] = {20, 3},
-        ["8,1"] = { -20, 2 },  ["8,2"] = { -20, 1 }, ["8,3"] = { -20, 2 },  ["8,4"] = { -20, 2 }, ["7,9"] = {-10, 3},-- ["7,10"] = {-20, 3},
+        ["1,1"] = { 20, 2 },   ["1,2"] = { 20, 1 },  ["1,3"] = { 20, 2 },   ["1,4"] = { 10, 2 },  ["2,9"] = {20, 3},-- ["2,10"] = {20, 3},
+        ["8,1"] = { -20, 2 },  ["8,2"] = { -20, 1 }, ["8,3"] = { -20, 2 },  ["8,4"] = { -10, 2 }, ["7,9"] = {-10, 3},-- ["7,10"] = {-20, 3},
+        ["3,4"] = { -10, -3 }, ["6,4"] = { 10, -3 },
     },
 
     -- Anclajes iniciales sobre el BodyMesh:
@@ -69,13 +68,13 @@ return {
     iterations = 6,
     enableShear = true,
     breakable = true,
-    maxStretchRatio = 1.72,
+    maxStretchRatio = 20.72,
     snagEnabled = true,
     snagReleaseEffort = 1.15,
     snagSlipDistance = 24,
 
     -- Apariencia visual
     color = { 0.22, 0.46, 0.72, 0.92 },
-    borderColor = { 0.56, 0.86, 1.0, 0.95 },
+    borderColor = { 00, 00, 0, 0 }, -- { 0.56, 0.86, 1.0, 0.95 },
     accentColor = { 0.48, 0.94, 0.88, 0.92 }
 }
