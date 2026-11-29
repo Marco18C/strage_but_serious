@@ -191,6 +191,22 @@ local function compareZDesc(a, b)
     return (a._order or 0) < (b._order or 0)
 end
 
+local function isPointCoveredByCloth(x, y, part, cloths, radius)
+    if (not cloths) or #cloths == 0 then
+        return false, nil
+    end
+    local partZ = (part and part.zIndex) or 0
+    local r = radius or 0
+    for _, c in ipairs(cloths) do
+        if c and c.visible and (c.zIndex or 0) >= partZ then
+            if c.hitTest and c:hitTest(x, y, r) then
+                return true, c
+            end
+        end
+    end
+    return false, nil
+end
+
 function Interactions:pickClothTarget(hand, cloths, radiusOverride)
     if (not hand) or (not cloths) or #cloths == 0 then
         return nil, false, nil
@@ -367,7 +383,7 @@ function Interactions:dispatch(action, part, subRegionId, subRegion, depth, hand
     return firedCount
 end
 
-function Interactions:applyConstraints(dt, hand, entity, extraParts)
+function Interactions:applyConstraints(dt, hand, entity, extraParts, cloths)
     local clamped = math.min(dt or 0, 0.05)
     if not hand then
         return
@@ -478,23 +494,31 @@ function Interactions:applyConstraints(dt, hand, entity, extraParts)
             end
 
             if matchedSr then
-                local stillInside, clx, cly, hitDepth, hitWall, _, _, cushionYield = part:constrainPointInCavity(rawCx, rawCy, matchedSr)
-                if stillInside then
-                    self.lockedPart = part
-                    self.lockedSubRegion = matchedSr
-                    local depth = part:getCavityDepth(clx, cly, matchedSr)
-                    local softness = part:getSoftness(matchedSr.id)
-                    hand:applyConstraintPosition(clx - offX, cly - offY, {
-                        partId = part.id,
-                        subRegionId = matchedSr.id,
-                        hitDepthStop = hitDepth,
-                        hitSideWall = hitWall,
-                        depth = depth,
-                        softness = softness,
-                        cushionYield = cushionYield or 0
-                    })
-                    part:setOverlayActive(true)
-                    break
+                local coveredByCloth = isPointCoveredByCloth(rawCx, rawCy, part, cloths, 0)
+                if (not coveredByCloth) and self.prevRawContactX ~= nil then
+                    local midX = (self.prevRawContactX + rawCx) * 0.5
+                    local midY = (self.prevRawContactY + rawCy) * 0.5
+                    coveredByCloth = isPointCoveredByCloth(midX, midY, part, cloths, 0)
+                end
+                if not coveredByCloth then
+                    local stillInside, clx, cly, hitDepth, hitWall, _, _, cushionYield = part:constrainPointInCavity(rawCx, rawCy, matchedSr)
+                    if stillInside then
+                        self.lockedPart = part
+                        self.lockedSubRegion = matchedSr
+                        local depth = part:getCavityDepth(clx, cly, matchedSr)
+                        local softness = part:getSoftness(matchedSr.id)
+                        hand:applyConstraintPosition(clx - offX, cly - offY, {
+                            partId = part.id,
+                            subRegionId = matchedSr.id,
+                            hitDepthStop = hitDepth,
+                            hitSideWall = hitWall,
+                            depth = depth,
+                            softness = softness,
+                            cushionYield = cushionYield or 0
+                        })
+                        part:setOverlayActive(true)
+                        break
+                    end
                 end
             end
         end
@@ -600,7 +624,8 @@ function Interactions:update(dt, hand, entity, extraParts, cloths)
             if nowSub.constrainEntry then
                 nowCavity = (self.lockedPart == part and self.lockedSubRegion == nowSub)
             else
-                nowCavity = (not part.canFingersEnterCavity) or part:canFingersEnterCavity(hand, nowSub)
+                local blocked = isPointCoveredByCloth(cx, cy, part, cloths, 0)
+                nowCavity = (not blocked) and ((not part.canFingersEnterCavity) or part:canFingersEnterCavity(hand, nowSub))
             end
         end
         local nowDepth = (isTarget and nowRole == "cavity") and part:getCavityDepth(cx, cy, nowSub) or 0

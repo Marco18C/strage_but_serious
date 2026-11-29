@@ -35,6 +35,8 @@ local FINGER_BASE_OFFSETS = {
     r = { x = 6, y = -11 },
     t = { x = 16, y = -7 }
 }
+-- Offset configurable de la posición del círculo/punto de interacción cuando la mano está extendida
+local EXTENDED_CONTACT_OFFSET = { x = 0, y = 35 }
 
 local function clamp(v, lo, hi)
     if v < lo then return lo end
@@ -133,6 +135,16 @@ function Hand.new(opts)
         }
     end
 
+    local extOffCfg = type(opts.extendedContactOffset) == "table" and opts.extendedContactOffset or nil
+    local extOffX = opts.extendedContactOffsetX
+    if extOffX == nil and extOffCfg then
+        extOffX = extOffCfg.x ~= nil and extOffCfg.x or extOffCfg[1]
+    end
+    local extOffY = opts.extendedContactOffsetY
+    if extOffY == nil and extOffCfg then
+        extOffY = extOffCfg.y ~= nil and extOffCfg.y or extOffCfg[2]
+    end
+
     local self = setmetatable({
         x = startX,
         y = startY,
@@ -179,7 +191,9 @@ function Hand.new(opts)
         palmWidth = opts.palmWidth or 52,
         palmHeight = opts.palmHeight or 52,
         palmOffsetX = opts.palmOffsetX or 0,
-        palmOffsetY = opts.palmOffsetY or 8
+        palmOffsetY = opts.palmOffsetY or 8,
+        extendedContactOffsetX = (extOffX ~= nil) and extOffX or EXTENDED_CONTACT_OFFSET.x,
+        extendedContactOffsetY = (extOffY ~= nil) and extOffY or EXTENDED_CONTACT_OFFSET.y
     }, Hand)
     self:setFingerBindings(opts.fingerBindings or FINGER_ORDER)
     return self
@@ -275,6 +289,31 @@ end
 function Hand:getRawContactPoint()
     local offX, offY = self:getContactOffset()
     return self.rawX + offX, self.rawY + offY
+end
+
+function Hand:setExtendedContactOffset(ox, oy)
+    if type(ox) == "table" and oy == nil then
+        local tx = ox.x ~= nil and ox.x or ox[1]
+        local ty = ox.y ~= nil and ox.y or ox[2]
+        if tx ~= nil then
+            self.extendedContactOffsetX = tx
+        end
+        if ty ~= nil then
+            self.extendedContactOffsetY = ty
+        end
+        return self
+    end
+    if ox ~= nil then
+        self.extendedContactOffsetX = ox
+    end
+    if oy ~= nil then
+        self.extendedContactOffsetY = oy
+    end
+    return self
+end
+
+function Hand:getExtendedContactOffset()
+    return self.extendedContactOffsetX or 0, self.extendedContactOffsetY or 0
 end
 
 function Hand:applyConstraintPosition(palmX, palmY, info)
@@ -630,7 +669,8 @@ function Hand:getContactPoint()
         end
     end
     if count > 0 then
-        return sumX / count, sumY / count
+        return (sumX / count) + (self.extendedContactOffsetX or 0),
+            (sumY / count) + (self.extendedContactOffsetY or 0)
     end
     return self.x, self.y
 end

@@ -30,14 +30,14 @@ return {
 
     -- Dimensiones base antes de ajustar al BodyMesh (ajustadas para mantener proporciones)
     width = 204,
-    height = 130,
+    height = 110,
 
     -- Ajustes finos por nodo "(col,row)" en coordenadas base locales:
     -- Mitad izquierda (col 1) en espejo exacto respecto a la mitad derecha (col 8).
     nodeOffsets = {
         ["2,1"] = { 6, 19 }, ["3,1"] = { 0, 26 }, ["4,1"] = { 0, 30 }, ["5,1"] = { 0, 26 }, ["6,1"] = { -6, 19 },
-        ["2,2"] = { 5, 0 },  ["3,2"] = { 0, 15 }, ["4,2"] = { 0, 15 }, ["5,2"] = { 0, 15 }, ["6,2"] = { -5, 0 },
-        ["2,3"] = { 30, -3 },                                                               ["6,3"] = { -30, -3 },
+        ["2,2"] = { 5, 0 },  ["3,2"] = { 0, 15 }, ["4,2"] = { 0, 20 }, ["5,2"] = { 0, 15 }, ["6,2"] = { -5, 0 },
+        ["2,3"] = { 30, -3 },                     ["4,3"] = { 0, 10 },                      ["6,3"] = { -30, -3 },
                              ["3,4"] = { 15, -3 },                     ["5,4"] = { -15, -3 },
         --[[              ]] ["3,5"] = { 20, -3 },                     ["5,5"] = { -20, -3 },
         --[[              ]] ["3,6"] = { 20, -5 },                     ["5,6"] = { -20, -5 },
