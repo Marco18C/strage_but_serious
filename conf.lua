@@ -4,7 +4,7 @@ function love.conf(t)
     t.version = "11.5"
     t.console = false
 
-    t.window.title = "Motor 2D Modular - Escena Demo (1280x720)"
+    t.window.title = "Primera Cita: Valeria (1280x720)"
     t.window.icon = nil
     t.window.width = 1280
     t.window.height = 720

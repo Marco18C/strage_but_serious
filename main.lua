@@ -1,4 +1,4 @@
-local SceneDemo = require("src.scene_demo")
+local SceneValeria = require("src.scene_valeria")
 local KeybindSetup = require("src.motor.keybind_setup")
 
 local VIRTUAL_W = 1280
@@ -42,9 +42,10 @@ function love.load()
     love.graphics.setDefaultFilter("linear", "linear")
     local w, h = love.graphics.getDimensions()
     updateViewport(w, h)
-    scene = SceneDemo.new({
+    scene = SceneValeria.new({
         virtualW = VIRTUAL_W,
-        virtualH = VIRTUAL_H
+        virtualH = VIRTUAL_H,
+        startClothed = true
     })
     keybindSetup = KeybindSetup.new({
         virtualW = VIRTUAL_W,
