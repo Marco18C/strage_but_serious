@@ -20,13 +20,13 @@ return {
 
     -- Silueta 8x11 simétrica: tirantes/hombros + escote + tronco + dobladillo
     layout = {
-        " C A . . . . A C ", -- Fila 1: hombros exteriores (C) + anclajes de cuello (A)
+        " C A . . . . A C ",
         " N N . . . . N N ",
         " N N N . . N N N ",
-        " N N N . . N N N ", -- Fila 2: parte superior de mangas y base curva del escote
-        " S N N N N N N S ", -- Fila 3: mangas completas y zona pectoral
-        " X N N N N N N X ", -- Fila 5: laterales bajos
-        " X N N N N N N X ", -- Fila 6: esquinas del dobladillo con mayor probabilidad de snag
+        " N N N . . N N N ",
+        " S N N N N N N S ",
+        " X N N N N N N X ",
+        " X N N N N N N X ",
         " X N N N N N N X ",
         " . N N N N N N . ",
     },

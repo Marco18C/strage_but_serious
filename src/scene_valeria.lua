@@ -9,6 +9,7 @@ local BodyMesh = require("src.motor.body_mesh")
 local Limb = require("src.motor.limbs")
 local Cloth = require("src.motor.cloth")
 local Wetness = require("src.motor.wetness")
+local Dialogues = require("src.valeria_dialogues")
 
 local SceneValeria = {}
 SceneValeria.__index = SceneValeria
@@ -23,6 +24,7 @@ local THEME = {
     valAccent   = { 0.96, 0.72, 0.78 },
     valHot      = { 1.00, 0.48, 0.62 },
     valSoft     = { 0.86, 0.78, 0.96 },
+    player      = { 0.66, 0.86, 0.98 },
     narrator    = { 0.86, 0.80, 0.70 },
     sweetColor  = { 0.44, 0.92, 0.76 },
     warnColor   = { 0.98, 0.54, 0.44 },
@@ -208,7 +210,7 @@ function SceneValeria.new(opts)
         desireSwapCooldown = 0,
         chestAltLast = nil,
 
-        -- Seguimiento narrativo y de rejugabilidad
+        -- Seguimiento narrativo, charla en frío y rejugabilidad
         flags = {},
         tornCount = 0,
         removedUpperCount = 0,
@@ -217,8 +219,31 @@ function SceneValeria.new(opts)
         gentleMoments = 0,
         deepPrecisionTime = 0,
         endingUnlocked = nil,
+        lifeChatIdx = 0,
+        bookTriviaIdx = 0,
+        coldGuardIdx = 0,
+        storyBeatsHeard = 0,
+        deckIndices = {},
+        chestChatTimer = 0,
+        exteriorBookTimer = 0,
+        idleTime = 0,
+        idleWarnCooldown = 0,
+        slowHotTimer = 0,
+        sameChestSideTime = 0,
+        sameChestSideId = nil,
+        rainDrops = {},
         lastInteractionText = "Esperando el primer gesto"
     }, SceneValeria)
+
+    for i = 1, 42 do
+        self.rainDrops[i] = {
+            x = math.random(0, vw),
+            y = math.random(0, vh),
+            len = math.random(12, 24),
+            speed = math.random(190, 310),
+            alpha = 0.04 + math.random() * 0.06
+        }
+    end
 
     self.stains:setWetness(self.wetness)
 
@@ -323,7 +348,7 @@ function SceneValeria:setupEntity()
 
     local scene = self
 
-    -- ACTO 1: Curiosidad (sutil, tierna y literaria)
+    -- ACTO 1: Curiosidad (fría al principio: charla de primera cita, libros y preliminares lentos)
     e:addState("curiosidad", {
         initial = true,
         face = "calma",
@@ -337,13 +362,17 @@ function SceneValeria:setupEntity()
                 target = "confianza",
                 priority = 2,
                 condition = function(ent)
-                    return ent:getMeter("confianza") >= 32 and ent:getMeter("placer") >= 20
+                    local enoughChat = (scene.storyBeatsHeard >= 3)
+                        or (scene.desireCompletedCount >= 1 and scene.storyBeatsHeard >= 2)
+                    return ent:getMeter("confianza") >= 42
+                        and ent:getMeter("placer") >= 24
+                        and enoughChat
                 end
             }
         }
     })
 
-    -- ACTO 2: Confianza (se relaja, lenguaje sensual y cómplice; se desbloquea 1 dedo)
+    -- ACTO 2: Confianza (templada -> cálida, lenguaje sensual y cómplice; se desbloquea 1 dedo)
     e:addState("confianza", {
         face = "calma",
         onEnter = function(ent, prevState)
@@ -351,10 +380,10 @@ function SceneValeria:setupEntity()
             scene:applyPhasePhysics("confianza", false)
             scene:selectNextDesire("confianza")
             if prevState == "curiosidad" then
-                scene:speak("Val", "Mmm... vale, esto no se parece en nada a leerlo en una novela. Contigo me tiembla el pulso de verdad.", 4.6, THEME.valAccent, true)
-                scene.subtitles:push("Val", "Creo que ya confío lo suficiente... si quieres, puedes probar despacio con un dedo.", 4.4, {
-                    accentColor = THEME.valSoft
-                })
+                scene:playThread({
+                    { speaker = "Val", text = "Mmm... vale, oficialmente ya no tengo frío. Me encanta lo cómodo que se siente hablar contigo así de cerca.", duration = 4.6, tone = "valAccent" },
+                    { speaker = "Val", text = "Y esto no se parece en nada a leerlo en una novela... si quieres, puedes probar despacio con un dedo.", duration = 4.6, tone = "valSoft" }
+                }, true)
             end
         end,
         transitions = {
@@ -1058,6 +1087,18 @@ function SceneValeria:setupCloths()
         scene.lastInteractionText = "Retirada con cuidado: " .. ev.clothId
     end
 
+    local function onClothStretchGentle(ev)
+        if not scene.flags.clothStretchComment then
+            local targetCloth = scene.clothMap[ev.clothId]
+            local playerPulling = (targetCloth and targetCloth:isGrabbed())
+                or (scene.interactions.activeGrabClothId == ev.clothId)
+            if playerPulling and (ev.strain or 1.0) >= 1.15 and scene.subtitles:getQueueLength() == 0 then
+                scene.flags.clothStretchComment = true
+                scene:speak("Val", Dialogues.micro.clothStretchGentle, 3.8, THEME.valSoft, false)
+            end
+        end
+    end
+
     local blusa = Cloth.new({
         id = "blusa",
         shape = "blusa",
@@ -1075,6 +1116,7 @@ function SceneValeria:setupCloths()
         grabMinContractedFingers = 5,
         spriteKey = "cloth_blusa",
         spriteOpts = blusaOpts,
+        onStretch = onClothStretchGentle,
         onUnsnag = function(ev)
             scene.entity:setFace("sorpresa", 0.5, 2)
             scene.entity:addMeter("confianza", 4)
@@ -1105,6 +1147,7 @@ function SceneValeria:setupCloths()
         grabMinContractedFingers = 5,
         spriteKey = "cloth_camiseta",
         spriteOpts = camOpts,
+        onStretch = onClothStretchGentle,
         onUnsnag = function(ev)
             scene.entity:setFace("sorpresa", 0.5, 2)
             scene.entity:addMeter("confianza", 4)
@@ -1135,6 +1178,7 @@ function SceneValeria:setupCloths()
         grabMinContractedFingers = 5,
         spriteKey = "cloth_underwear",
         spriteOpts = underwearOpts,
+        onStretch = onClothStretchGentle,
         onUnsnag = function(ev)
             scene.entity:setFace("sorpresa", 0.6, 2)
             scene.entity:addMeter("confianza", 5)
@@ -1229,17 +1273,114 @@ function SceneValeria:getPhaseConfig()
     return PHASE_CONFIG[st] or PHASE_CONFIG.curiosidad
 end
 
+function SceneValeria:resolveToneColor(tone)
+    if tone == "narrator" then return THEME.narrator end
+    if tone == "player" then return THEME.player end
+    if tone == "valSoft" then return THEME.valSoft end
+    if tone == "valHot" then return THEME.valHot end
+    if tone == "sweet" then return THEME.sweetColor end
+    if tone == "warn" then return THEME.warnColor end
+    return THEME.valAccent
+end
+
 function SceneValeria:speak(speaker, text, duration, accentColor, forceNow)
     if forceNow then
         self.subtitles:sayNow(speaker, text, duration or 3.8, { accentColor = accentColor or THEME.valAccent })
         self.dialogueCooldown = 2.4
-        return
+        return true
     end
-    if self.dialogueCooldown > 0 then
-        return
+    if self.dialogueCooldown > 0 or self.subtitles:getQueueLength() > 0 then
+        return false
     end
     self.subtitles:push(speaker, text, duration or 3.6, { accentColor = accentColor or THEME.valAccent })
-    self.dialogueCooldown = 3.6
+    self.dialogueCooldown = (duration or 3.6) + 0.6
+    return true
+end
+
+function SceneValeria:playThread(lines, forceNow)
+    if not lines or #lines == 0 then
+        return false
+    end
+    if (not forceNow) and (self.dialogueCooldown > 0 or self.subtitles:getQueueLength() > 0) then
+        return false
+    end
+
+    local totalDur = 0
+    for i, item in ipairs(lines) do
+        local dur = item.duration or 4.2
+        local col = self:resolveToneColor(item.tone)
+        if i == 1 and forceNow then
+            self.subtitles:sayNow(item.speaker or "Val", item.text, dur, { accentColor = col })
+        else
+            self.subtitles:push(item.speaker or "Val", item.text, dur, { accentColor = col })
+        end
+        totalDur = totalDur + dur
+    end
+    self.dialogueCooldown = totalDur + 1.0
+    return true
+end
+
+function SceneValeria:nextFromDeck(deckKey, list)
+    if not list or #list == 0 then
+        return ""
+    end
+    local idx = (self.deckIndices[deckKey] or 0) + 1
+    if idx > #list then
+        idx = 1
+    end
+    self.deckIndices[deckKey] = idx
+    return list[idx]
+end
+
+function SceneValeria:advanceLifeChat()
+    if self.lifeChatIdx >= #Dialogues.lifeChats then
+        return false
+    end
+    local nextIdx = self.lifeChatIdx + 1
+    if self:playThread(Dialogues.lifeChats[nextIdx], false) then
+        self.lifeChatIdx = nextIdx
+        self.storyBeatsHeard = self.storyBeatsHeard + 1
+        self.entity:addMeter("confianza", 4.0)
+        self.lastInteractionText = string.format("Charla primera cita (%d/%d)", self.lifeChatIdx, #Dialogues.lifeChats)
+        return true
+    end
+    return false
+end
+
+function SceneValeria:advanceBookTrivia()
+    if self.bookTriviaIdx >= #Dialogues.bookTriviaCold then
+        return false
+    end
+    local nextIdx = self.bookTriviaIdx + 1
+    if self:playThread(Dialogues.bookTriviaCold[nextIdx], false) then
+        self.bookTriviaIdx = nextIdx
+        self.storyBeatsHeard = self.storyBeatsHeard + 1
+        self.entity:addMeter("confianza", 3.5)
+        self.lastInteractionText = string.format("Curiosidad literaria (%d/%d)", self.bookTriviaIdx, #Dialogues.bookTriviaCold)
+        return true
+    end
+    return false
+end
+
+function SceneValeria:getWarmthLabel()
+    local st = self.entity:getState()
+    local conf = self.entity:getMeter("confianza")
+    if st == "curiosidad" then
+        if conf < 26 then
+            return "Fría · Charlando", THEME.valSoft
+        end
+        return "Templada · Curiosa", THEME.valAccent
+    elseif st == "confianza" then
+        return "Cálida · Receptiva", THEME.valAccent
+    elseif st == "ritmo" then
+        return "Encendida · Sin filtro", THEME.valHot
+    elseif st == "umbral" then
+        return "Al límite", THEME.goldColor
+    elseif st == "pico" then
+        return "Clímax", THEME.sweetColor
+    else
+        return "Acalorada · En calma", THEME.valSoft
+    end
 end
 
 function SceneValeria:evaluateRhythm(speed, dt)
@@ -1435,10 +1576,27 @@ function SceneValeria:setupInteractions()
         local speedMult = scene:evaluateRhythm(ev.speed, ev.dt)
         local zoneMult = scene:registerZoneTouch(sideId, ev.dt)
         local covered = scene:isChestCovered()
-        local coverMult = covered and 0.55 or 1.0
+        local coverMult = covered and 0.62 or 1.0
         local openHandBonus = (ev.fingerCount >= 3) and 1.25 or 0.90
 
         ev.part:impulse(ev.vx * 0.045, ev.vy * 0.045)
+
+        if not scene.flags.firstTouch then
+            scene.flags.firstTouch = true
+            scene:speak("Val", Dialogues.micro.firstTouch, 4.0, THEME.valAccent, false)
+        end
+
+        -- Detectar si lleva un buen rato en un pecho y cambia al otro
+        if scene.sameChestSideId == sideId then
+            scene.sameChestSideTime = scene.sameChestSideTime + ev.dt
+        else
+            if scene.sameChestSideId and scene.sameChestSideTime >= 4.0 and not scene.flags.chestSwitchComment then
+                scene.flags.chestSwitchComment = true
+                scene:speak("Val", Dialogues.micro.chestSwitchSide, 3.6, THEME.valAccent, false)
+            end
+            scene.sameChestSideId = sideId
+            scene.sameChestSideTime = 0
+        end
 
         if st == "epilogo" then
             scene.entity:addMeter("confianza", 4 * ev.dt)
@@ -1450,14 +1608,17 @@ function SceneValeria:setupInteractions()
             return
         end
 
-        scene.entity:addMeter("confianza", 13 * ev.dt * speedMult * openHandBonus * coverMult)
-        scene:addPleasureCapped(11 * ev.dt * speedMult * zoneMult * openHandBonus * coverMult)
+        -- En Acto I (aún fría), el ritmo es más pausado para disfrutar la charla de primera cita
+        local confRate = (st == "curiosidad") and 8.5 or 11.5
+        local pleasureRate = (st == "curiosidad") and 6.5 or 10.5
+        scene.entity:addMeter("confianza", confRate * ev.dt * speedMult * openHandBonus * coverMult)
+        scene:addPleasureCapped(pleasureRate * ev.dt * speedMult * zoneMult * openHandBonus * coverMult)
 
         if scene.activeDesire and scene.activeDesire.id == "pecho_suave" then
             if ev.fingerCount >= 3 and (scene.speedQuality == "sweet" or scene.speedQuality == "slow") then
-                local altBoost = (scene.chestAltLast and scene.chestAltLast ~= sideId) and 1.8 or 1.0
+                local altBoost = (scene.chestAltLast and scene.chestAltLast ~= sideId) and 1.65 or 1.0
                 scene.chestAltLast = sideId
-                scene:advanceDesire("pecho_suave", 26 * ev.dt * altBoost)
+                scene:advanceDesire("pecho_suave", 20 * ev.dt * altBoost)
             end
         elseif scene.activeDesire and scene.activeDesire.id == "alternar_zonas" then
             if scene:getRecentZoneVariety() >= 3 and scene.speedQuality == "sweet" then
@@ -1465,15 +1626,20 @@ function SceneValeria:setupInteractions()
             end
         end
 
-        if covered and not scene.flags.commentedOverCloth then
+        -- Hilo de conversación de vida mientras está fría o entrando en calor
+        if (st == "curiosidad" or (st == "confianza" and scene.lifeChatIdx < 4))
+            and (scene.speedQuality == "sweet" or scene.speedQuality == "slow") then
+            scene.chestChatTimer = scene.chestChatTimer + ev.dt
+            if scene.chestChatTimer >= 3.0 then
+                if scene:advanceLifeChat() then
+                    scene.chestChatTimer = 0
+                end
+            end
+        end
+
+        if covered and not scene.flags.commentedOverCloth and scene.storyBeatsHeard >= 1 then
             scene.flags.commentedOverCloth = true
-            scene:speak("Val", "Mmm... incluso por encima de la ropa se me pone la piel de gallina. Si cierras la mano puedes apartarla con cuidado.", 4.4, THEME.valSoft, false)
-        elseif (not covered) and st == "curiosidad" and math.random() < 0.05 then
-            scene:speak("Val", pickRandom({
-                "Qué manos más cálidas tienes... me encanta cuando vas así de despacio.",
-                "Oye, aquí soy bastante sensible... sigue acariciándome así.",
-                "En las novelas siempre se saltan esta parte, y la verdad es que es mi favorita."
-            }), 3.8, THEME.valAccent, false)
+            scene:speak("Val", Dialogues.micro.chestOverCloth, 4.4, THEME.valSoft, false)
         end
 
         scene.lastInteractionText = string.format("Caricia pecho (%s) | ritmo=%s", sideId, scene.speedQuality)
@@ -1512,12 +1678,29 @@ function SceneValeria:setupInteractions()
         priority = 6,
         callback = function(ev)
             local st = scene.entity:getState()
+            local conf = scene.entity:getMeter("confianza")
+            local isStillCold = (st == "curiosidad") or (st == "confianza" and conf < 52)
+
+            if not scene.flags.firstTouch then
+                scene.flags.firstTouch = true
+                scene:speak("Val", Dialogues.micro.firstTouch, 4.0, THEME.valAccent, false)
+            end
+
             if scene:isCavityCovered() then
-                if scene.clothHintCooldown <= 0 then
-                    scene.clothHintCooldown = 4.0
+                if isStillCold and (ev.speed <= 190) then
+                    -- Incluso con la ropa interior puesta en frío, comenta curiosidades de libros si la sobas despacio
+                    scene.exteriorBookTimer = scene.exteriorBookTimer + ev.dt
+                    if scene.exteriorBookTimer >= 2.6 then
+                        if scene:advanceBookTrivia() then
+                            scene.exteriorBookTimer = 0
+                        end
+                    end
+                elseif scene.clothHintCooldown <= 0 then
+                    scene.clothHintCooldown = 4.6
                     scene:speak("Val", "Mmm... con la tela de por medio apenas me dejas sentirte bien. Cierra los 5 dedos para apartarla un poco.", 4.2, THEME.valSoft, false)
                 end
-                scene.entity:addMeter("confianza", 4 * ev.dt)
+                scene.entity:addMeter("confianza", 4.5 * ev.dt)
+                scene:addPleasureCapped(3.5 * ev.dt)
                 return
             end
 
@@ -1525,19 +1708,19 @@ function SceneValeria:setupInteractions()
             local zoneMult = scene:registerZoneTouch("exterior", ev.dt)
 
             ev.part:impulse(ev.dirX * 28 * ev.resistance, ev.dirY * 28 * ev.resistance)
-            scene.entity:addMeter("confianza", 10 * ev.dt * speedMult)
-            scene:addPleasureCapped(16 * ev.dt * speedMult * zoneMult)
+            scene.entity:addMeter("confianza", (isStillCold and 7.5 or 9.5) * ev.dt * speedMult)
+            scene:addPleasureCapped((isStillCold and 9.5 or 15.5) * ev.dt * speedMult * zoneMult)
 
             if scene.speedQuality == "sweet" then
-                scene.entity:setFace("esfuerzo", 0.5, 2)
+                scene.entity:setFace(isStillCold and "calma" or "esfuerzo", 0.5, 2)
                 local dirSign = (ev.dirY <= 0) and -1 or 1
-                scene.limb:swingBurst(dirSign * 0.9, -dirSign * 1.1)
-                scene.otherLimb:swingBurst(-dirSign * 0.9, dirSign * 1.1)
+                scene.limb:swingBurst(dirSign * (isStillCold and 0.5 or 0.9), -dirSign * (isStillCold and 0.6 or 1.1))
+                scene.otherLimb:swingBurst(-dirSign * (isStillCold and 0.5 or 0.9), dirSign * (isStillCold and 0.6 or 1.1))
             end
 
             if scene.activeDesire and scene.activeDesire.id == "borde_calido" then
                 if scene.speedQuality == "sweet" then
-                    scene:advanceDesire("borde_calido", 34 * ev.dt)
+                    scene:advanceDesire("borde_calido", 32 * ev.dt)
                 end
             elseif scene.activeDesire and scene.activeDesire.id == "alternar_zonas" then
                 if scene:getRecentZoneVariety() >= 3 and scene.speedQuality == "sweet" then
@@ -1545,36 +1728,41 @@ function SceneValeria:setupInteractions()
                 end
             end
 
-            if st == "curiosidad" and math.random() < 0.06 then
-                scene:speak("Val", "Ay... despacio por ahí fuera, que me tiemblan las piernas.", 3.4, THEME.valAccent, false)
-            elseif (st == "confianza" or st == "ritmo") and math.random() < 0.05 then
-                scene:speak("Val", pickRandom({
-                    "Mmm... sí, roza justo el borde así, sin prisa.",
-                    "Qué cosquilleo más rico... me estoy mojando muchísimo.",
-                    "Me encanta cuando alternas por fuera antes de volver a entrar."
-                }), 3.6, THEME.valAccent, false)
+            -- Mientras está fría o templada: cuenta curiosidades de libros que ha leído
+            if isStillCold and (scene.speedQuality == "sweet" or scene.speedQuality == "slow") then
+                scene.exteriorBookTimer = scene.exteriorBookTimer + ev.dt
+                if scene.exteriorBookTimer >= 2.6 then
+                    if scene:advanceBookTrivia() then
+                        scene.exteriorBookTimer = 0
+                    end
+                end
+            elseif (not isStillCold) and math.random() < 0.05 then
+                local line = scene:nextFromDeck("exteriorWarm", Dialogues.exteriorWarm)
+                scene:speak("Val", line, 3.6, THEME.valAccent, false)
             end
 
-            scene.lastInteractionText = string.format("Exterior | ritmo=%s | var=%d", scene.speedQuality, scene:getRecentZoneVariety())
+            scene.lastInteractionText = string.format("Exterior (%s) | ritmo=%s | var=%d",
+                isStillCold and "en frío" or "cálida", scene.speedQuality, scene:getRecentZoneVariety())
         end
     })
 
-    -- 4. Intento de entrar cuando aún está cerrada (en Acto 1: Curiosidad)
+    -- 4. Intento de entrar cuando aún está fría/cerrada (en Acto 1: Curiosidad)
     inter:register({
         id = "interior_bloqueado_hint",
         partId = "capsula_cavidad",
         subRegionId = "interior",
         action = "press",
         minFingers = 1,
-        cooldown = 1.6,
+        cooldown = 2.0,
         priority = 3,
         callback = function(ev)
             local st = scene.entity:getState()
             if st == "curiosidad" and not scene:isCavityCovered() then
-                scene.entity:addMeter("tension", 8)
+                scene.entity:addMeter("tension", 7)
                 scene.entity:setFace("sorpresa", 0.9, 3)
-                scene:speak("Val", "Espera un momentito... todavía estoy algo nerviosa. Acaríciame despacio el pecho o por fuera primero, ¿vale?", 4.2, THEME.valSoft, true)
-                scene.lastInteractionText = "Aún necesita más Confianza para entrar"
+                scene.coldGuardIdx = (scene.coldGuardIdx % #Dialogues.coldBelowGuard) + 1
+                scene:speak("Val", Dialogues.coldBelowGuard[scene.coldGuardIdx], 4.2, THEME.valSoft, true)
+                scene.lastInteractionText = "Aún está fría: charla y caricias lentas primero"
             elseif st == "confianza" and ev.fingerCount >= 2 and not scene:isCavityCovered() then
                 scene.entity:addMeter("tension", 6)
                 scene:speak("Val", "Oye, despacio... empieza con un solo dedo primero, ¿sí? Contrae los demás.", 3.8, THEME.valSoft, true)
@@ -1681,11 +1869,9 @@ function SceneValeria:setupInteractions()
             end
 
             if st == "umbral" and scene.speedQuality == "sweet" and math.random() < 0.06 then
-                scene:speak("Val", pickRandom({
-                    "¡Sí, justo ahí! No pierdas ese ritmo, por favor...",
-                    "Joder, qué profundo... sigue así que ya me tienes al límite...",
-                    "¡Ah...! Sigue, sigue, que no aguanto más..."
-                }), 3.2, THEME.valHot, false)
+                scene:speak("Val", scene:nextFromDeck("interiorUmbral", Dialogues.interiorUmbral), 3.2, THEME.valHot, false)
+            elseif st == "ritmo" and scene.speedQuality == "sweet" and math.random() < 0.05 then
+                scene:speak("Val", scene:nextFromDeck("interiorRitmo", Dialogues.interiorRitmo), 3.5, THEME.valHot, false)
             end
 
             scene.lastInteractionText = string.format("Interior preciso [W+E] prof=%.2f ritmo=%s", ev.depth, scene.speedQuality)
@@ -1725,11 +1911,9 @@ function SceneValeria:setupInteractions()
             end
 
             if st == "confianza" and math.random() < 0.05 then
-                scene:speak("Val", pickRandom({
-                    "Mmm... despacio, así lo siento todo muchísimo más.",
-                    "Qué bien encajas... sigue con ese ritmo suave.",
-                    "Oye... nunca pensé que una primera cita acabaría así de bien."
-                }), 3.6, THEME.valAccent, false)
+                scene:speak("Val", scene:nextFromDeck("interiorConfianza", Dialogues.interiorConfianza), 3.6, THEME.valAccent, false)
+            elseif st == "ritmo" and math.random() < 0.04 then
+                scene:speak("Val", scene:nextFromDeck("interiorRitmo", Dialogues.interiorRitmo), 3.5, THEME.valHot, false)
             end
 
             scene.lastInteractionText = string.format("Interior (%d dedo/s) prof=%.2f ritmo=%s", ev.fingerCount, ev.depth, scene.speedQuality)
@@ -1743,22 +1927,9 @@ end
 
 function SceneValeria:setupOpeningNarrative()
     if self.startClothed then
-        self.subtitles:push("Narrador", "Llueve fuera. Después de tres horas en la librería y un café, Valeria te ha invitado a subir a su cuarto.", 4.6, {
-            accentColor = THEME.narrator
-        })
-        self.subtitles:push("Val", "Oye... en mis novelas siempre describen esto con mil metáforas, pero ahora mismo solo noto el corazón a mil.", 4.8, {
-            accentColor = THEME.valAccent
-        })
-        self.subtitles:push("Val", "Ve despacio conmigo, ¿vale? Empieza acariciándome con calma... y si quieres quitarme ropa, hazlo con cuidado.", 4.8, {
-            accentColor = THEME.valSoft
-        })
+        self:playThread(Dialogues.openingClothed, true)
     else
-        self.subtitles:push("Narrador", "Llueve fuera. Ya os habéis quitado las prisas y la ropa; Valeria te mira con curiosidad y las mejillas encendidas.", 4.6, {
-            accentColor = THEME.narrator
-        })
-        self.subtitles:push("Val", "Vale, confieso que he leído demasiados libros sobre esto... pero contigo da mucha más impresión. Ve despacito, ¿sí?", 4.8, {
-            accentColor = THEME.valAccent
-        })
+        self:playThread(Dialogues.openingUnclothed, true)
     end
 end
 
@@ -1835,6 +2006,18 @@ function SceneValeria:resetScene(withClothes)
     self.deepPrecisionTime = 0
     self.endingUnlocked = nil
     self.lastZoneId = nil
+    self.lifeChatIdx = 0
+    self.bookTriviaIdx = 0
+    self.coldGuardIdx = 0
+    self.storyBeatsHeard = 0
+    self.deckIndices = {}
+    self.chestChatTimer = 0
+    self.exteriorBookTimer = 0
+    self.idleTime = 0
+    self.idleWarnCooldown = 0
+    self.slowHotTimer = 0
+    self.sameChestSideTime = 0
+    self.sameChestSideId = nil
 
     for k in pairs(self.zoneFatigue) do
         self.zoneFatigue[k] = 0
@@ -1940,6 +2123,17 @@ function SceneValeria:update(dt)
     self.dialogueCooldown = math.max(0, self.dialogueCooldown - clamped)
     self.tensionWarnCooldown = math.max(0, self.tensionWarnCooldown - clamped)
     self.clothHintCooldown = math.max(0, self.clothHintCooldown - clamped)
+    self.idleWarnCooldown = math.max(0, self.idleWarnCooldown - clamped)
+
+    -- Actualizar lluvia ambiental de fondo
+    for _, drop in ipairs(self.rainDrops) do
+        drop.x = drop.x - drop.speed * 0.16 * clamped
+        drop.y = drop.y + drop.speed * clamped
+        if drop.y > self.virtualH + drop.len then
+            drop.y = -drop.len
+            drop.x = math.random(0, self.virtualW + 120)
+        end
+    end
 
     -- 1-3. Mano + restricciones de cavidad (orden obligatorio del motor)
     self.hand:updateControls(clamped)
@@ -1958,12 +2152,51 @@ function SceneValeria:update(dt)
         end
     end
 
-    -- Detectar cuándo apartan la ropa interior por primera vez
+    -- Detectar pausas prolongadas sin tocar (reacción contextual según el momento de la cita)
+    local stNow = self.entity:getState()
+    if self.hand:isInContact() then
+        self.idleTime = 0
+        if (stNow == "ritmo" or stNow == "umbral") and self.speedQuality == "slow" and rawSpeed >= 12 then
+            self.slowHotTimer = self.slowHotTimer + clamped
+            if self.slowHotTimer >= 3.4 and self.subtitles:getQueueLength() == 0 then
+                self.slowHotTimer = 0
+                self:speak("Val", Dialogues.micro.tooSlowHot, 3.6, THEME.valAccent, false)
+            end
+        else
+            self.slowHotTimer = math.max(0, self.slowHotTimer - clamped * 2)
+        end
+    else
+        self.slowHotTimer = 0
+        if self.flags.firstTouch and stNow ~= "pico" then
+            self.idleTime = self.idleTime + clamped
+            if self.idleTime >= 7.5 and self.idleWarnCooldown <= 0 and self.subtitles:getQueueLength() == 0 then
+                self.idleWarnCooldown = 14.0
+                self.idleTime = 0
+                local idleMap = {
+                    curiosidad = Dialogues.micro.idleCuriosidad,
+                    confianza  = Dialogues.micro.idleConfianza,
+                    ritmo      = Dialogues.micro.idleRitmo,
+                    umbral     = Dialogues.micro.idleUmbral,
+                    epilogo    = Dialogues.micro.idleEpilogo
+                }
+                local idleMsg = idleMap[stNow]
+                if idleMsg then
+                    self:speak("Val", idleMsg, 4.0, THEME.valSoft, false)
+                end
+            end
+        end
+    end
+
+    -- Detectar cuándo apartan la ropa interior por primera vez (reacción distinta si aún lleva la ropa de arriba)
     if self.startClothed and (not self.underwearCleared) and (not self:isCavityCovered()) then
         self.underwearCleared = true
         self.entity:addMeter("confianza", 10)
         self.entity:setFace("sorpresa", 0.9, 3)
-        self:speak("Val", "Ay... vale, ahora ya no queda nada entre tus dedos y yo. Tómate tu tiempo.", 4.0, THEME.valAccent, true)
+        if self.removedUpperCount == 0 then
+            self:speak("Val", Dialogues.micro.underwearBeforeTop, 4.4, THEME.valAccent, true)
+        else
+            self:speak("Val", Dialogues.micro.underwearCleared, 4.0, THEME.valAccent, true)
+        end
     end
 
     -- Detectar humedad en las prendas para comentario descubrible
@@ -1971,7 +2204,7 @@ function SceneValeria:update(dt)
         local wetStats = self.wetness:getStats(self:getWetnessTargets())
         if (wetStats.maxClothWetness or 0) >= 0.28 then
             self.flags.wetClothComment = true
-            self:speak("Val", "Madre mía... mira cómo me has dejado la ropa, está empapada.", 3.6, THEME.valSoft, false)
+            self:speak("Val", Dialogues.micro.wetCloth, 3.6, THEME.valSoft, false)
         end
     end
 
@@ -2085,6 +2318,13 @@ function SceneValeria:drawBackdrop()
     love.graphics.setColor(THEME.bgTop)
     love.graphics.rectangle("fill", 0, 0, self.virtualW, self.virtualH)
 
+    -- Lluvia suave en la ventana de fondo
+    love.graphics.setLineWidth(1)
+    for _, drop in ipairs(self.rainDrops) do
+        love.graphics.setColor(0.76, 0.80, 0.96, drop.alpha)
+        love.graphics.line(drop.x, drop.y, drop.x - drop.len * 0.16, drop.y + drop.len)
+    end
+
     -- Luz cálida de lámpara de lectura centrada detrás de Valeria
     local pulse = 0.5 + 0.5 * math.sin(self.elapsedTime * 1.2)
     local placerNorm = self.entity:getMeterNormalized("placer")
@@ -2147,9 +2387,9 @@ function SceneValeria:drawRomanticHUD()
     local cfg = self:getPhaseConfig()
     local st = self.entity:getState()
 
-    -- Panel derecho minimalista: estado emocional y ritmo
-    local panelW = 310
-    local panelH = 214
+    -- Panel derecho minimalista: estado emocional, temperatura y ritmo
+    local panelW = 316
+    local panelH = 236
     local px = self.virtualW - panelW - 22
     local py = 20
 
@@ -2167,22 +2407,30 @@ function SceneValeria:drawRomanticHUD()
     love.graphics.setColor(0.88, 0.82, 0.90, 0.92)
     love.graphics.printf(cfg.chapter, px + 14, py + 13, panelW - 28, "right")
 
+    -- Indicador de temperatura emocional / charla descubierta
+    local warmthText, warmthCol = self:getWarmthLabel()
+    love.graphics.setColor(warmthCol[1], warmthCol[2], warmthCol[3], 0.95)
+    love.graphics.print(warmthText, px + 14, py + 31)
+    love.graphics.setColor(0.82, 0.78, 0.88, 0.86)
+    love.graphics.printf(string.format("Charla/Libros: %d/%d", self.storyBeatsHeard, #Dialogues.lifeChats + #Dialogues.bookTriviaCold),
+        px + 14, py + 31, panelW - 28, "right")
+
     love.graphics.setFont(self.fontHud)
-    drawCleanBar(px + 14, py + 40, panelW - 28, 19, "Confianza", self.entity:getMeter("confianza"), { 0.78, 0.62, 0.94 })
-    drawCleanBar(px + 14, py + 65, panelW - 28, 19, "Placer", self.entity:getMeter("placer"), { 0.96, 0.48, 0.64 }, cfg.pleasureCap)
-    drawCleanBar(px + 14, py + 90, panelW - 28, 19, "Sincronía", self.entity:getMeter("sincronia"), { 0.42, 0.90, 0.76 })
-    drawCleanBar(px + 14, py + 115, panelW - 28, 19, "Tensión", self.entity:getMeter("tension"), { 0.96, 0.52, 0.42 })
+    drawCleanBar(px + 14, py + 52, panelW - 28, 19, "Confianza", self.entity:getMeter("confianza"), { 0.78, 0.62, 0.94 })
+    drawCleanBar(px + 14, py + 77, panelW - 28, 19, "Placer", self.entity:getMeter("placer"), { 0.96, 0.48, 0.64 }, cfg.pleasureCap)
+    drawCleanBar(px + 14, py + 102, panelW - 28, 19, "Sincronía", self.entity:getMeter("sincronia"), { 0.42, 0.90, 0.76 })
+    drawCleanBar(px + 14, py + 127, panelW - 28, 19, "Tensión", self.entity:getMeter("tension"), { 0.96, 0.52, 0.42 })
 
     love.graphics.setFont(self.fontSmall)
     love.graphics.setColor(0.90, 0.85, 0.92, 0.90)
-    love.graphics.print("Ritmo ideal (punto dulce):", px + 14, py + 142)
-    self:drawRhythmGauge(px + 14, py + 158, panelW - 28, 14)
+    love.graphics.print("Ritmo ideal (punto dulce):", px + 14, py + 154)
+    self:drawRhythmGauge(px + 14, py + 170, panelW - 28, 14)
 
     -- Barra de mantenimiento de umbral si estamos a punto del pico
     if st == "umbral" then
         local holdPct = clamp((self.peakHoldTime / self.peakHoldTarget) * 100, 0, 100)
         love.graphics.setColor(THEME.goldColor[1], THEME.goldColor[2], THEME.goldColor[3], 0.98)
-        love.graphics.print(string.format("Sosteniendo umbral: %d%%", math.floor(holdPct + 0.5)), px + 14, py + 180)
+        love.graphics.print(string.format("Sosteniendo umbral: %d%%", math.floor(holdPct + 0.5)), px + 14, py + 194)
     else
         local variety = self:getRecentZoneVariety()
         local limit = self.parts.capsula:getCavityLimits("interior")
@@ -2190,7 +2438,12 @@ function SceneValeria:drawRomanticHUD()
         love.graphics.setColor(0.84, 0.80, 0.88, 0.86)
         love.graphics.print(string.format("Variedad zonas: %d/4  |  Interior: %s",
             variety,
-            maxF == 0 and "cerrado" or (maxF == 1 and "1 dedo" or "hasta 2 dedos")), px + 14, py + 180)
+            maxF == 0 and "cerrado" or (maxF == 1 and "1 dedo" or "hasta 2 dedos")), px + 14, py + 194)
+    end
+
+    if st == "curiosidad" then
+        love.graphics.setColor(0.82, 0.76, 0.90, 0.80)
+        love.graphics.print("Consejo: acaricia arriba o por fuera para charlar", px + 14, py + 214)
     end
 
     -- Nota tipo marcapáginas (deseo actual de Val o final desbloqueado)
