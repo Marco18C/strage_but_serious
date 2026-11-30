@@ -1,10 +1,14 @@
-local SceneValeria = require("src.scene_valeria")
-local SceneDemo = require("src.scene_demo")
+local MenuSetup = require("src.menu_setup")
+local Hand = require("src.motor.hand")
 local KeybindSetup = require("src.motor.keybind_setup")
 local PauseMenu = require("src.motor.pause_menu")
+local MainMenu = require("src.motor.main_menu")
+local SceneSelector = require("src.motor.scene_selector")
+local SceneNavigator = require("src.motor.scene_navigator")
+local SceneDemo = require("src.scene_demo")
 
-local VIRTUAL_W = 1280
-local VIRTUAL_H = 720
+local VIRTUAL_W = MenuSetup.virtualW or 1280
+local VIRTUAL_H = MenuSetup.virtualH or 720
 
 local viewport = {
     scale = 1,
@@ -14,10 +18,40 @@ local viewport = {
     h = VIRTUAL_H
 }
 
+local appState = "main_menu" -- "main_menu" | "scene_selector" | "scene"
+local debugMode = false
 local scene = nil
-local activeSceneMode = "valeria"
+local menuHand = nil
+local mainMenu = nil
+local sceneSelector = nil
 local keybindSetup = nil
 local pauseMenu = nil
+local currentBindings = nil
+local transitionFont = nil
+
+local transition = {
+    phase = "idle", -- "idle" | "fade_out" | "hold" | "fade_in"
+    alpha = 0,
+    elapsed = 0,
+    fadeOutDuration = 1.0,
+    fadeInDuration = 1.0,
+    holdDuration = 0.06,
+    showLabel = false,
+    targetEntry = nil,
+    onMidpoint = nil,
+    errorMessage = nil
+}
+
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+local function smoothstep(t)
+    local x = clamp(t, 0, 1)
+    return x * x * (3 - 2 * x)
+end
 
 local function updateViewport(winW, winH)
     local sx = winW / VIRTUAL_W
@@ -41,23 +75,236 @@ local function screenToVirtual(sx, sy)
     return vx, vy
 end
 
-local function createScene(mode)
-    if mode == "demo" then
-        activeSceneMode = "demo"
-        scene = SceneDemo.new({
-            virtualW = VIRTUAL_W,
-            virtualH = VIRTUAL_H
-        })
-    else
-        activeSceneMode = "valeria"
-        scene = SceneValeria.new({
-            virtualW = VIRTUAL_W,
-            virtualH = VIRTUAL_H,
-            startClothed = true
-        })
+local function syncHandFromHardware(hand)
+    if not hand then
+        return
     end
-    if keybindSetup and keybindSetup:isCompleted() and keybindSetup:getBindings() and scene.applyKeybindings then
-        scene:applyKeybindings(keybindSetup:getBindings())
+    if love.mouse and love.mouse.getPosition then
+        local mx, my = love.mouse.getPosition()
+        local vx, vy = screenToVirtual(mx, my)
+        hand:setPosition(vx, vy)
+    end
+    hand.prevX = hand.x
+    hand.prevY = hand.y
+    hand.vx = 0
+    hand.vy = 0
+    hand.speed = 0
+    hand.justPressedContact = false
+    hand.justReleasedContact = false
+    hand.justStartedFullHandGrab = false
+    hand.justReleasedFullHandGrab = false
+    hand.mouseButtonHeld = (love.mouse and love.mouse.isDown and love.mouse.isDown(1)) or false
+
+    local spaceDown = love.keyboard and love.keyboard.isDown and love.keyboard.isDown("space") or false
+    hand.spaceHeld = spaceDown
+    hand.zSpring:setTarget(spaceDown and 1 or 0)
+
+    for _, canonicalId in ipairs(hand.fingerOrder or {}) do
+        local f = hand.fingers[canonicalId]
+        local token = (hand.fingerBindings and hand.fingerBindings[canonicalId]) or canonicalId
+        if f and pauseMenu then
+            local down = pauseMenu:isTokenDown(token)
+            f.held = down
+            f.spring:setTarget(down and 0 or 1)
+        elseif f then
+            f.held = false
+            f.spring:setTarget(1)
+        end
+    end
+end
+
+local function applyBindingsToTargets(bindings)
+    currentBindings = bindings
+    if menuHand then
+        menuHand:setFingerBindings(bindings)
+        menuHand.spaceHeld = false
+        menuHand.zSpring:setTarget(0)
+    end
+    if scene and scene.applyKeybindings then
+        scene:applyKeybindings(bindings)
+    end
+    if pauseMenu then
+        pauseMenu:setFingerBindings(bindings)
+    end
+end
+
+local function openMainMenu()
+    appState = "main_menu"
+    scene = nil
+    if mainMenu then
+        mainMenu:reset()
+    end
+    syncHandFromHardware(menuHand)
+end
+
+local function openSceneSelector()
+    appState = "scene_selector"
+    scene = nil
+    if sceneSelector then
+        sceneSelector:rebuild()
+    end
+    syncHandFromHardware(menuHand)
+end
+
+local returnToSceneSelectorWithFade
+
+local function loadSceneEntry(entry)
+    if not (entry and entry.path) then
+        return false, "Entrada de escena inválida"
+    end
+    local chunk, loadErr = love.filesystem.load(entry.path)
+    if not chunk then
+        return false, "Error al cargar archivo: " .. tostring(loadErr)
+    end
+    local okRun, sceneModule = pcall(chunk)
+    if not okRun then
+        return false, "Error al ejecutar módulo: " .. tostring(sceneModule)
+    end
+
+    local instance = nil
+    local sceneOpts = {
+        virtualW = VIRTUAL_W,
+        virtualH = VIRTUAL_H,
+        startClothed = true,
+        returnToSceneSelector = returnToSceneSelectorWithFade
+    }
+    if type(sceneModule) == "table" and type(sceneModule.new) == "function" then
+        local okNew, created = pcall(sceneModule.new, sceneOpts)
+        if not okNew then
+            return false, "Error al instanciar escena: " .. tostring(created)
+        end
+        instance = created
+    elseif type(sceneModule) == "function" then
+        local okNew, created = pcall(sceneModule, sceneOpts)
+        if not okNew then
+            return false, "Error al crear escena: " .. tostring(created)
+        end
+        instance = created
+    else
+        return false, "El módulo de escena no expone .new(opts)"
+    end
+
+    scene = instance
+    if currentBindings and scene.applyKeybindings then
+        scene:applyKeybindings(currentBindings)
+    end
+    if scene.hand then
+        syncHandFromHardware(scene.hand)
+    end
+    appState = "scene"
+    return true, nil
+end
+
+local function beginFadeTransition(opts)
+    if transition.phase ~= "idle" then
+        return false
+    end
+    opts = opts or {}
+    local tCfg = MenuSetup.transition or {}
+    transition.phase = "fade_out"
+    transition.elapsed = 0
+    transition.alpha = 0
+    transition.fadeOutDuration = math.max(0.05, opts.fadeOutDuration or tCfg.fadeOutDuration or 1.0)
+    transition.fadeInDuration = math.max(0.05, opts.fadeInDuration or tCfg.fadeInDuration or 1.0)
+    transition.holdDuration = math.max(0, (opts.holdDuration ~= nil) and opts.holdDuration or (tCfg.holdBlackDuration or 0.06))
+    transition.showLabel = (opts.showLabel == true)
+    transition.targetEntry = opts.targetEntry
+    transition.onMidpoint = opts.onMidpoint
+    transition.errorMessage = nil
+    return true
+end
+
+local function beginMenuToSelectorTransition()
+    local tCfg = MenuSetup.transition or {}
+    return beginFadeTransition({
+        fadeOutDuration = tCfg.menuToSelectorFadeOut or 0.75,
+        fadeInDuration = tCfg.menuToSelectorFadeIn or 0.75,
+        holdDuration = tCfg.holdBlackDuration or 0.06,
+        showLabel = false,
+        onMidpoint = function()
+            openSceneSelector()
+        end
+    })
+end
+
+local function beginSceneTransition(entry)
+    local tCfg = MenuSetup.transition or {}
+    return beginFadeTransition({
+        fadeOutDuration = tCfg.fadeOutDuration or 3.0,
+        fadeInDuration = tCfg.fadeInDuration or 1.5,
+        holdDuration = tCfg.holdBlackDuration or 0.06,
+        showLabel = (tCfg.showSceneLabel == true),
+        targetEntry = entry,
+        onMidpoint = function()
+            local ok, err = loadSceneEntry(entry)
+            if not ok then
+                transition.errorMessage = err
+                print("[Transition] " .. tostring(err))
+                openSceneSelector()
+            end
+        end
+    })
+end
+
+returnToSceneSelectorWithFade = function(opts)
+    opts = opts or {}
+    local tCfg = MenuSetup.transition or {}
+    if pauseMenu and pauseMenu.isPaused and pauseMenu:isPaused() then
+        pauseMenu.paused = false
+    end
+    return beginFadeTransition({
+        fadeOutDuration = opts.fadeOutDuration or tCfg.returnToSelectorFadeOut or 1.4,
+        fadeInDuration = opts.fadeInDuration or tCfg.returnToSelectorFadeIn or 0.9,
+        holdDuration = (opts.holdDuration ~= nil) and opts.holdDuration or (tCfg.holdBlackDuration or 0.06),
+        showLabel = false,
+        onMidpoint = function()
+            openSceneSelector()
+        end
+    })
+end
+
+local function updateTransition(dt)
+    if transition.phase == "idle" then
+        return
+    end
+
+    if transition.phase == "fade_out" then
+        transition.elapsed = transition.elapsed + dt
+        transition.alpha = smoothstep(clamp(transition.elapsed / transition.fadeOutDuration, 0, 1))
+        if transition.elapsed >= transition.fadeOutDuration then
+            transition.alpha = 1
+            if transition.holdDuration > 0 then
+                transition.phase = "hold"
+                transition.elapsed = 0
+            else
+                if type(transition.onMidpoint) == "function" then
+                    transition.onMidpoint()
+                end
+                transition.phase = "fade_in"
+                transition.elapsed = 0
+            end
+        end
+    elseif transition.phase == "hold" then
+        transition.elapsed = transition.elapsed + dt
+        transition.alpha = 1
+        if transition.elapsed >= transition.holdDuration then
+            if type(transition.onMidpoint) == "function" then
+                transition.onMidpoint()
+            end
+            transition.phase = "fade_in"
+            transition.elapsed = 0
+        end
+    elseif transition.phase == "fade_in" then
+        transition.elapsed = transition.elapsed + dt
+        transition.alpha = 1.0 - smoothstep(clamp(transition.elapsed / transition.fadeInDuration, 0, 1))
+        if transition.elapsed >= transition.fadeInDuration then
+            transition.phase = "idle"
+            transition.alpha = 0
+            transition.elapsed = 0
+            transition.targetEntry = nil
+            transition.onMidpoint = nil
+            transition.showLabel = false
+        end
     end
 end
 
@@ -67,17 +314,34 @@ function love.load(args)
     local w, h = love.graphics.getDimensions()
     updateViewport(w, h)
 
-    local startMode = "valeria"
-    if type(args) == "table" then
-        for _, a in ipairs(args) do
-            if a == "--demo" then
-                startMode = "demo"
-                break
-            end
-        end
-    end
+    transitionFont = love.graphics.newFont(18)
+    menuHand = Hand.new({ x = VIRTUAL_W * 0.5, y = VIRTUAL_H * 0.5 })
 
-    createScene(startMode)
+    SceneNavigator.registerReturnToSelector(returnToSceneSelectorWithFade)
+    SceneNavigator.registerIsTransitioning(function()
+        return transition.phase ~= "idle"
+    end)
+
+    mainMenu = MainMenu.new({
+        setup = MenuSetup,
+        virtualW = VIRTUAL_W,
+        virtualH = VIRTUAL_H,
+        onPlayTriggered = function()
+            beginMenuToSelectorTransition()
+        end
+    })
+
+    sceneSelector = SceneSelector.new({
+        setup = MenuSetup,
+        virtualW = VIRTUAL_W,
+        virtualH = VIRTUAL_H,
+        onSelectScene = function(entry)
+            beginSceneTransition(entry)
+        end,
+        onBackToMenu = function()
+            openMainMenu()
+        end
+    })
 
     keybindSetup = KeybindSetup.new({
         virtualW = VIRTUAL_W,
@@ -87,62 +351,51 @@ function love.load(args)
         autoSave = true,
         startActive = true,
         onComplete = function(bindings)
-            if scene and scene.applyKeybindings then
-                scene:applyKeybindings(bindings)
-            end
-            if pauseMenu then
-                pauseMenu:setFingerBindings(bindings)
+            applyBindingsToTargets(bindings)
+            if appState == "main_menu" or appState == "scene_selector" then
+                syncHandFromHardware(menuHand)
+            elseif scene and scene.hand then
+                syncHandFromHardware(scene.hand)
             end
         end
     })
+
     pauseMenu = PauseMenu.new({
         virtualW = VIRTUAL_W,
         virtualH = VIRTUAL_H,
         onResume = function()
-            if not (scene and scene.hand) then
-                return
+            if scene and scene.hand then
+                syncHandFromHardware(scene.hand)
             end
-            local hand = scene.hand
-            if love.mouse and love.mouse.getPosition then
-                local mx, my = love.mouse.getPosition()
-                local vx, vy = screenToVirtual(mx, my)
-                hand:setPosition(vx, vy)
-            end
-            hand.prevX = hand.x
-            hand.prevY = hand.y
-            hand.vx = 0
-            hand.vy = 0
-            hand.speed = 0
-            hand.justPressedContact = false
-            hand.justReleasedContact = false
-            hand.justStartedFullHandGrab = false
-            hand.justReleasedFullHandGrab = false
-            hand.mouseButtonHeld = (love.mouse and love.mouse.isDown and love.mouse.isDown(1)) or false
-
-            local spaceDown = love.keyboard and love.keyboard.isDown and love.keyboard.isDown("space") or false
-            hand.spaceHeld = spaceDown
-            hand.zSpring:setTarget(spaceDown and 1 or 0)
-
-            for _, canonicalId in ipairs(hand.fingerOrder or {}) do
-                local f = hand.fingers[canonicalId]
-                local token = (hand.fingerBindings and hand.fingerBindings[canonicalId]) or canonicalId
-                if f then
-                    local down = pauseMenu:isTokenDown(token)
-                    f.held = down
-                    f.spring:setTarget(down and 0 or 1)
-                end
-            end
-
-            if scene.subtitles and scene.subtitles.releaseChoiceGrab then
+            if scene and scene.subtitles and scene.subtitles.releaseChoiceGrab then
                 scene.subtitles:releaseChoiceGrab()
             end
         end
     })
-    if keybindSetup:isCompleted() and keybindSetup:getBindings() then
-        if scene and scene.applyKeybindings then
-            scene:applyKeybindings(keybindSetup:getBindings())
+
+    local startDemoDirect = false
+    if type(args) == "table" then
+        for _, a in ipairs(args) do
+            if a == "--demo" then
+                startDemoDirect = true
+                break
+            end
         end
-        pauseMenu:setFingerBindings(keybindSetup:getBindings())
+    end
+
+    if startDemoDirect then
+        appState = "scene"
+        scene = SceneDemo.new({
+            virtualW = VIRTUAL_W,
+            virtualH = VIRTUAL_H,
+            returnToSceneSelector = returnToSceneSelectorWithFade
+        })
+    else
+        appState = "main_menu"
+    end
+
+    if keybindSetup:isCompleted() and keybindSetup:getBindings() then
+        applyBindingsToTargets(keybindSetup:getBindings())
     end
 end
 
@@ -153,14 +406,38 @@ end
 function love.update(dt)
     local clampedDt = math.min(dt or 0, 0.05)
     local setupActive = (keybindSetup and keybindSetup:isActive()) == true
+
     if keybindSetup then
         keybindSetup:update(clampedDt)
     end
-    if pauseMenu and not setupActive then
-        pauseMenu:update(clampedDt)
+    if setupActive then
+        return
     end
-    if scene and (not setupActive) and (not pauseMenu or not pauseMenu:isPaused()) then
-        scene:update(clampedDt)
+
+    updateTransition(clampedDt)
+    local transBlocked = (transition.phase == "hold" or transition.phase == "fade_out")
+
+    if appState == "main_menu" then
+        if menuHand then
+            menuHand:update(clampedDt)
+        end
+        if mainMenu then
+            mainMenu:update(clampedDt, menuHand)
+        end
+    elseif appState == "scene_selector" then
+        if menuHand then
+            menuHand:update(clampedDt)
+        end
+        if sceneSelector then
+            sceneSelector:update(clampedDt, menuHand, transBlocked)
+        end
+    elseif appState == "scene" then
+        if pauseMenu and transition.phase == "idle" then
+            pauseMenu:update(clampedDt)
+        end
+        if scene and (not pauseMenu or not pauseMenu:isPaused()) then
+            scene:update(clampedDt)
+        end
     end
 end
 
@@ -173,16 +450,40 @@ function love.draw()
     love.graphics.scale(viewport.scale, viewport.scale)
     love.graphics.setScissor(viewport.offsetX, viewport.offsetY, viewport.w, viewport.h)
 
-    if scene then
+    if appState == "main_menu" then
+        if mainMenu then
+            mainMenu:draw(menuHand, debugMode)
+        end
+    elseif appState == "scene_selector" then
+        if sceneSelector then
+            sceneSelector:draw(menuHand, debugMode)
+        end
+    elseif appState == "scene" and scene then
         scene:draw()
     end
 
     love.graphics.setShader()
     love.graphics.setStencilTest()
+
     local setupActive = (keybindSetup and keybindSetup:isActive()) == true
-    if pauseMenu then
+    if appState == "scene" and pauseMenu and transition.phase == "idle" then
         pauseMenu:draw(setupActive)
     end
+
+    if transition.alpha > 0.002 then
+        local tCfg = MenuSetup.transition or {}
+        local col = tCfg.color or { 0, 0, 0 }
+        love.graphics.setColor(col[1], col[2], col[3], clamp(transition.alpha, 0, 1))
+        love.graphics.rectangle("fill", 0, 0, VIRTUAL_W, VIRTUAL_H)
+
+        if transition.showLabel and transition.targetEntry and transition.alpha > 0.55 then
+            local labelAlpha = clamp((transition.alpha - 0.55) / 0.45, 0, 1)
+            love.graphics.setFont(transitionFont)
+            love.graphics.setColor(0.98, 0.84, 0.38, labelAlpha * 0.92)
+            love.graphics.printf("Cargando: " .. tostring(transition.targetEntry.displayName), 0, VIRTUAL_H * 0.5 - 12, VIRTUAL_W, "center")
+        end
+    end
+
     if keybindSetup then
         keybindSetup:draw()
     end
@@ -190,7 +491,6 @@ function love.draw()
     love.graphics.setScissor()
     love.graphics.pop()
 
-    -- Letterbox frame border when aspect ratio differs from 16:9
     if math.abs(winW - viewport.w) > 1 or math.abs(winH - viewport.h) > 1 then
         love.graphics.setColor(0.22, 0.30, 0.42, 0.5)
         love.graphics.setLineWidth(1)
@@ -207,21 +507,49 @@ function love.keypressed(key)
             keybindSetup:open()
         end
         return
-    elseif key == "f3" then
-        if (not keybindSetup or not keybindSetup:isActive()) and (not pauseMenu or not pauseMenu:isPaused()) then
-            createScene((activeSceneMode == "demo") and "valeria" or "demo")
-        end
-        return
     end
+
     if keybindSetup and keybindSetup:isActive() then
         keybindSetup:keypressed(key)
         return
     end
-    if pauseMenu and pauseMenu:keypressed(key) then
+
+    if transition.phase == "fade_out" or transition.phase == "hold" then
         return
     end
-    if scene then
-        scene:keypressed(key)
+
+    if appState == "main_menu" then
+        if key == "f1" then
+            debugMode = not debugMode
+            return
+        end
+        if menuHand then
+            menuHand:keypressed(key)
+        end
+        return
+    elseif appState == "scene_selector" then
+        if key == "f1" then
+            debugMode = not debugMode
+            return
+        end
+        if sceneSelector and sceneSelector:keypressed(key) then
+            return
+        end
+        if menuHand then
+            menuHand:keypressed(key)
+        end
+        return
+    elseif appState == "scene" then
+        if key == "f3" and (not pauseMenu or not pauseMenu:isPaused()) and transition.phase == "idle" then
+            returnToSceneSelectorWithFade()
+            return
+        end
+        if pauseMenu and pauseMenu:keypressed(key) then
+            return
+        end
+        if scene then
+            scene:keypressed(key)
+        end
     end
 end
 
@@ -230,11 +558,19 @@ function love.keyreleased(key)
         keybindSetup:keyreleased(key)
         return
     end
-    if pauseMenu and pauseMenu:keyreleased(key) then
+
+    if appState == "main_menu" or appState == "scene_selector" then
+        if menuHand then
+            menuHand:keyreleased(key)
+        end
         return
-    end
-    if scene then
-        scene:keyreleased(key)
+    elseif appState == "scene" then
+        if pauseMenu and pauseMenu:keyreleased(key) then
+            return
+        end
+        if scene then
+            scene:keyreleased(key)
+        end
     end
 end
 
@@ -244,16 +580,24 @@ function love.mousemoved(x, y, dx, dy)
         return
     end
     local vx, vy = screenToVirtual(x, y)
-    if pauseMenu then
-        pauseMenu:mousemoved(vx, vy)
-        if pauseMenu:isPaused() then
-            return
+
+    if appState == "main_menu" or appState == "scene_selector" then
+        if menuHand then
+            menuHand:setPosition(vx, vy)
         end
-    end
-    if scene then
-        local vdx = (dx or 0) / viewport.scale
-        local vdy = (dy or 0) / viewport.scale
-        scene:mousemoved(vx, vy, vdx, vdy)
+        return
+    elseif appState == "scene" then
+        if pauseMenu then
+            pauseMenu:mousemoved(vx, vy)
+            if pauseMenu:isPaused() then
+                return
+            end
+        end
+        if scene then
+            local vdx = (dx or 0) / viewport.scale
+            local vdy = (dy or 0) / viewport.scale
+            scene:mousemoved(vx, vy, vdx, vdy)
+        end
     end
 end
 
@@ -263,11 +607,33 @@ function love.mousepressed(x, y, button)
         keybindSetup:mousepressed(vx, vy, button)
         return
     end
-    if pauseMenu and pauseMenu:mousepressed(vx, vy, button) then
+    if transition.phase == "fade_out" or transition.phase == "hold" then
         return
     end
-    if scene then
-        scene:mousepressed(vx, vy, button)
+
+    if appState == "main_menu" then
+        if menuHand and menuHand:mousepressed(vx, vy, button) then
+            return
+        end
+        if mainMenu then
+            mainMenu:mousepressed(vx, vy, button)
+        end
+        return
+    elseif appState == "scene_selector" then
+        if menuHand and menuHand:mousepressed(vx, vy, button) then
+            return
+        end
+        if sceneSelector then
+            sceneSelector:mousepressed(vx, vy, button)
+        end
+        return
+    elseif appState == "scene" then
+        if pauseMenu and pauseMenu:mousepressed(vx, vy, button) then
+            return
+        end
+        if scene then
+            scene:mousepressed(vx, vy, button)
+        end
     end
 end
 
@@ -277,10 +643,18 @@ function love.mousereleased(x, y, button)
         keybindSetup:mousereleased(vx, vy, button)
         return
     end
-    if pauseMenu and pauseMenu:mousereleased(vx, vy, button) then
+
+    if appState == "main_menu" or appState == "scene_selector" then
+        if menuHand then
+            menuHand:mousereleased(vx, vy, button)
+        end
         return
-    end
-    if scene then
-        scene:mousereleased(vx, vy, button)
+    elseif appState == "scene" then
+        if pauseMenu and pauseMenu:mousereleased(vx, vy, button) then
+            return
+        end
+        if scene then
+            scene:mousereleased(vx, vy, button)
+        end
     end
 end

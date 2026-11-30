@@ -44,14 +44,17 @@ return {
         { col1 = 3, row1 = 1, col2 = 5, row2 = 1, kind = "struct", collidable = true }
     },
 
-    -- Dinamica mas rigida y rompible al exceder su umbral de rasgado
+    -- Dinamica mas rigida y rompible con resistencia baja (conserva el desgaste acumulado)
     damping = 0.94,
     stiffness = .91,
     elasticity = 20.30,
     iterations = 7,
     enableShear = true,
-    breakable = false,
-    tearThreshold = 1.74,
+    breakable = true,
+    tearThreshold = 1.55,
+    resistance = 45,
+    resistanceWearRate = 65,
+    resistanceRecoveryRate = 0,
     maxStretchRatio = 1.74,
     snagEnabled = true,
     snagReleaseEffort = 1.25,

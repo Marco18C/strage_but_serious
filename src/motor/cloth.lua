@@ -1287,6 +1287,10 @@ function Cloth.new(opts)
         tearThreshold = math.max(1.25, merged.tearThreshold or 1.85),
         maxStretchRatio = math.max(1.20, merged.maxStretchFactor or merged.maxStretchRatio or 1.75),
         maxStretchFactor = math.max(1.20, merged.maxStretchFactor or merged.maxStretchRatio or 1.75),
+        resistance = math.max(0, (merged.resistance ~= nil) and merged.resistance or 100),
+        resistanceWearRate = math.max(0.01, (merged.resistanceWearRate ~= nil) and merged.resistanceWearRate or 55.0),
+        resistanceExcessScale = math.max(0, (merged.resistanceExcessScale ~= nil) and merged.resistanceExcessScale or 2.2),
+        resistanceRecoveryRate = math.max(0, (merged.resistanceRecoveryRate ~= nil) and merged.resistanceRecoveryRate or 0.0),
 
         snagEnabled = (merged.snagEnabled ~= false),
         snagFrictionThreshold = clamp(merged.snagFrictionThreshold or 0.55, 0.05, 1.0),
@@ -1327,6 +1331,7 @@ function Cloth.new(opts)
             onSlide = merged.onSlide,
             onSnag = merged.onSnag,
             onUnsnag = merged.onUnsnag,
+            onWear = merged.onWear,
             onTear = merged.onTear,
             onClearBody = merged.onClearBody
         },
@@ -1350,6 +1355,7 @@ function Cloth.new(opts)
         elapsedTime = 0,
         lastStretchTime = -10,
         lastSlideTime = -10,
+        lastWearTime = -10,
         globalSnagCooldown = 0,
         drapeSettleTime = 0,
         lastSnagInfo = nil,
@@ -1677,6 +1683,10 @@ function Cloth:buildGrid()
                     vx = 0,
                     vy = 0,
                     wetness = 0,
+                    resistance = self.resistance,
+                    maxResistance = self.resistance,
+                    _strainedThisFrame = false,
+                    _peakExcessStrain = 0,
                     inContact = false,
                     isStopped = true,
                     _frameStartX = x,
@@ -2717,7 +2727,101 @@ function Cloth:applyImpulse(vx, vy, dtRef)
     return self
 end
 
+function Cloth:setResistance(value, resetNodes)
+    local res = math.max(0, tonumber(value) or 0)
+    self.resistance = res
+    if resetNodes ~= false then
+        for _, node in ipairs(self.nodes) do
+            node.maxResistance = res
+            node.resistance = res
+        end
+    else
+        for _, node in ipairs(self.nodes) do
+            node.maxResistance = res
+            if (node.resistance or 0) > res then
+                node.resistance = res
+            end
+        end
+    end
+    return self
+end
+
+function Cloth:getResistance()
+    return self.resistance or 0
+end
+
+function Cloth:setResistanceParams(opts)
+    if type(opts) ~= "table" then
+        return self
+    end
+    if opts.resistance ~= nil then
+        self:setResistance(opts.resistance, opts.resetNodes)
+    end
+    if opts.resistanceWearRate ~= nil then
+        self.resistanceWearRate = math.max(0.01, opts.resistanceWearRate)
+    end
+    if opts.resistanceExcessScale ~= nil then
+        self.resistanceExcessScale = math.max(0, opts.resistanceExcessScale)
+    end
+    if opts.resistanceRecoveryRate ~= nil then
+        self.resistanceRecoveryRate = math.max(0, opts.resistanceRecoveryRate)
+    end
+    return self
+end
+
+function Cloth:resetResistance()
+    for _, node in ipairs(self.nodes) do
+        local maxR = node.maxResistance or self.resistance or 0
+        node.resistance = maxR
+        node._strainedThisFrame = false
+        node._peakExcessStrain = 0
+    end
+    return self
+end
+
+function Cloth:getMinNodeResistance()
+    local minRes = self.resistance or 0
+    local minRatio = 1.0
+    local worstNode = nil
+    local damagedCount = 0
+    for _, node in ipairs(self.nodes) do
+        local maxR = node.maxResistance or self.resistance or 0
+        local curR = node.resistance
+        if curR == nil then
+            curR = maxR
+        end
+        local ratio = (maxR > 1e-5) and clamp(curR / maxR, 0, 1) or ((curR > 0) and 1 or 0)
+        if curR < maxR - 1e-4 then
+            damagedCount = damagedCount + 1
+        end
+        if (not worstNode) or curR < minRes then
+            minRes = curR
+            minRatio = ratio
+            worstNode = node
+        end
+    end
+    return minRes, minRatio, worstNode, damagedCount
+end
+
+function Cloth:getAverageResistanceRatio()
+    if #self.nodes == 0 then
+        return 1.0
+    end
+    local sum = 0
+    for _, node in ipairs(self.nodes) do
+        local maxR = node.maxResistance or self.resistance or 0
+        local curR = (node.resistance ~= nil) and node.resistance or maxR
+        if maxR > 1e-5 then
+            sum = sum + clamp(curR / maxR, 0, 1)
+        else
+            sum = sum + ((curR > 0) and 1 or 0)
+        end
+    end
+    return sum / #self.nodes
+end
+
 function Cloth:getStats()
+    local minRes, minRatio, _, damagedCount = self:getMinNodeResistance()
     return {
         snagCount = self.snagCount,
         brokenCount = self.brokenCount,
@@ -2733,7 +2837,12 @@ function Cloth:getStats()
         surfaceFriction = self.surfaceFriction,
         stopThreshold = self:resolveStopThreshold(),
         avgWetness = self:getAverageWetness(),
-        maxWetness = self:getMaxWetness()
+        maxWetness = self:getMaxWetness(),
+        resistance = self.resistance or 0,
+        minResistance = minRes,
+        minResistanceRatio = minRatio,
+        avgResistanceRatio = self:getAverageResistanceRatio(),
+        damagedNodeCount = damagedCount
     }
 end
 
@@ -3061,6 +3170,88 @@ function Cloth:tearLink(link, strain)
     })
 end
 
+function Cloth:markLinkStrain(link, strain)
+    if (not link) or link.broken then
+        return
+    end
+    local excess = math.max(0, (strain or 1.0) - self.tearThreshold)
+    local a = link.a
+    local b = link.b
+    a._strainedThisFrame = true
+    b._strainedThisFrame = true
+    if excess > (a._peakExcessStrain or 0) then
+        a._peakExcessStrain = excess
+    end
+    if excess > (b._peakExcessStrain or 0) then
+        b._peakExcessStrain = excess
+    end
+end
+
+function Cloth:processProgressiveTearing(dt)
+    local stepDt = math.max(0, dt or 0)
+    if (not self.breakable) or (self.drapeSettleTime > 0) or stepDt <= 0 then
+        return
+    end
+
+    local wearRate = self.resistanceWearRate or 55.0
+    local excessScale = self.resistanceExcessScale or 2.2
+    local recRate = self.resistanceRecoveryRate or 0.0
+
+    local wornNode = nil
+    local lowestRatio = 1.0
+
+    for _, node in ipairs(self.nodes) do
+        local maxR = node.maxResistance or self.resistance or 0
+        local curR = (node.resistance ~= nil) and node.resistance or maxR
+        if node._strainedThisFrame then
+            local excess = node._peakExcessStrain or 0
+            local wear = wearRate * (1.0 + excess * excessScale) * stepDt
+            curR = math.max(0, curR - wear)
+            node.resistance = curR
+            local ratio = (maxR > 1e-5) and clamp(curR / maxR, 0, 1) or 0
+            if (not wornNode) or ratio < lowestRatio then
+                wornNode = node
+                lowestRatio = ratio
+            end
+        elseif recRate > 0 and curR < maxR then
+            node.resistance = math.min(maxR, curR + recRate * stepDt)
+        end
+    end
+
+    if wornNode and (self.elapsedTime - (self.lastWearTime or -10)) >= 0.12 then
+        self.lastWearTime = self.elapsedTime
+        local maxR = wornNode.maxResistance or self.resistance or 0
+        self:fireCallback("onWear", {
+            node = wornNode,
+            resistance = wornNode.resistance or 0,
+            maxResistance = maxR,
+            ratio = lowestRatio,
+            strain = self.tearThreshold + (wornNode._peakExcessStrain or 0),
+            x = wornNode.x,
+            y = wornNode.y
+        })
+    end
+
+    for _, link in ipairs(self.links) do
+        if not link.broken then
+            local a = link.a
+            local b = link.b
+            local dx = b.x - a.x
+            local dy = b.y - a.y
+            local dist = math.sqrt(dx * dx + dy * dy)
+            local strain = (link.restLength > 1e-5) and (dist / link.restLength) or 1.0
+            link.strain = strain
+            if strain >= self.tearThreshold then
+                local resA = (a.resistance ~= nil) and a.resistance or (self.resistance or 0)
+                local resB = (b.resistance ~= nil) and b.resistance or (self.resistance or 0)
+                if resA <= 0 or resB <= 0 then
+                    self:tearLink(link, strain)
+                end
+            end
+        end
+    end
+end
+
 function Cloth:solveConstraintPass(allowTear, hardMaxOnly)
     local stiff = self.stiffness
     local maxStretch = self.maxStretchFactor or self.maxStretchRatio
@@ -3075,7 +3266,15 @@ function Cloth:solveConstraintPass(allowTear, hardMaxOnly)
                 local strain = dist / link.restLength
                 link.strain = strain
 
-                if allowTear and self.breakable and (self.drapeSettleTime <= 0) and strain >= self.tearThreshold then
+                local overTearThreshold = allowTear and self.breakable and (self.drapeSettleTime <= 0) and strain >= self.tearThreshold
+                if overTearThreshold then
+                    self:markLinkStrain(link, strain)
+                end
+
+                local resA = (a.resistance ~= nil) and a.resistance or (self.resistance or 0)
+                local resB = (b.resistance ~= nil) and b.resistance or (self.resistance or 0)
+
+                if overTearThreshold and (resA <= 0 or resB <= 0) then
                     self:tearLink(link, strain)
                 elseif (not hardMaxOnly) or ((not self.breakable) and strain > maxStretch) then
                     local diff
@@ -3209,12 +3408,30 @@ function Cloth:resolveHardSegmentCollisions(colliders, useIterPrev, segHits, nod
 end
 
 function Cloth:solveConstraints(dt, colliders)
+    for _, node in ipairs(self.nodes) do
+        node._strainedThisFrame = false
+        node._peakExcessStrain = 0
+    end
     for iter = 1, self.iterations do
         self:solveConstraintPass(iter == 1, false)
         if colliders and #colliders > 0 then
             self:resolveHardNodeCollisions(colliders, false, nil)
             self:resolveHardSegmentCollisions(colliders, false, nil, nil)
         end
+    end
+    if self.breakable and (self.drapeSettleTime <= 0) then
+        for _, link in ipairs(self.links) do
+            if not link.broken then
+                local dx = link.b.x - link.a.x
+                local dy = link.b.y - link.a.y
+                local strain = math.sqrt(dx * dx + dy * dy) / link.restLength
+                link.strain = strain
+                if strain >= self.tearThreshold then
+                    self:markLinkStrain(link, strain)
+                end
+            end
+        end
+        self:processProgressiveTearing(dt or (1 / 60))
     end
     local maxStrain = 1.0
     for _, link in ipairs(self.links) do
@@ -3520,6 +3737,8 @@ function Cloth:update(dt, ctx)
         node._externalPush = false
         node._contactThisFrame = false
         node._activeCollisionPush = false
+        node._strainedThisFrame = false
+        node._peakExcessStrain = 0
         node.blocked = false
         node.blockNx = 0
         node.blockNy = 0
@@ -3606,7 +3825,7 @@ function Cloth:update(dt, ctx)
         end
     end
 
-    -- Post-substep finalization: tear breakable over-strained links OR cap unbreakable stretch without pulling into colliders
+    -- Post-substep finalization: progressive resistance wear & tear when node.resistance <= 0, OR cap unbreakable stretch
     if self.breakable and (self.drapeSettleTime <= 0) then
         for _, link in ipairs(self.links) do
             if not link.broken then
@@ -3615,10 +3834,11 @@ function Cloth:update(dt, ctx)
                 local strain = math.sqrt(dx * dx + dy * dy) / link.restLength
                 link.strain = strain
                 if strain >= self.tearThreshold then
-                    self:tearLink(link, strain)
+                    self:markLinkStrain(link, strain)
                 end
             end
         end
+        self:processProgressiveTearing(clamped)
     elseif not self.breakable then
         for _ = 1, 4 do
             for _, node in ipairs(self.nodes) do
@@ -4044,26 +4264,42 @@ function Cloth:draw(debugMode)
                 love.graphics.setColor(0.38, 0.94, 1.0, 0.95)
                 love.graphics.circle("line", node.x, node.y, 6.5)
             elseif node.collidable then
-                if node.snaggable ~= false then
+                local maxR = node.maxResistance or self.resistance or 0
+                local curR = (node.resistance ~= nil) and node.resistance or maxR
+                local dmg = (maxR > 1e-5) and clamp(1.0 - curR / maxR, 0, 1) or 0
+                if dmg > 0.05 then
+                    love.graphics.setColor(1.0, 0.82 * (1.0 - dmg * 0.72), 0.24 * (1.0 - dmg), 0.96)
+                    love.graphics.circle("fill", node.x, node.y, 3.6 + dmg * 1.4)
+                elseif node.snaggable ~= false then
                     love.graphics.setColor(0.46, 0.92, 1.0, 0.88)
+                    love.graphics.circle("fill", node.x, node.y, 3.2)
                 else
                     love.graphics.setColor(0.95, 0.92, 0.45, 0.88)
+                    love.graphics.circle("fill", node.x, node.y, 3.2)
                 end
-                love.graphics.circle("fill", node.x, node.y, 3.2)
             else
-                love.graphics.setColor(0.65, 0.72, 0.84, 0.30)
-                love.graphics.circle("fill", node.x, node.y, 1.8)
+                local maxR = node.maxResistance or self.resistance or 0
+                local curR = (node.resistance ~= nil) and node.resistance or maxR
+                local dmg = (maxR > 1e-5) and clamp(1.0 - curR / maxR, 0, 1) or 0
+                if dmg > 0.05 then
+                    love.graphics.setColor(1.0, 0.76 * (1.0 - dmg * 0.75), 0.22 * (1.0 - dmg), 0.92)
+                    love.graphics.circle("fill", node.x, node.y, 2.8 + dmg * 1.6)
+                else
+                    love.graphics.setColor(0.65, 0.72, 0.84, 0.30)
+                    love.graphics.circle("fill", node.x, node.y, 1.8)
+                end
             end
         end
 
         local cx, cy = self:getCentroid()
+        local _, minRatio = self:getMinNodeResistance()
         local shapeTag = self.shapeName and (" " .. tostring(self.shapeName)) or ""
-        local tag = string.format("%s%s [snag=%d rot=%d v=%.0f]", self.id, shapeTag,
-            self.snagCount, self.brokenCount, self.maxNodeSpeed or 0)
+        local tag = string.format("%s%s [snag=%d rot=%d res=%d%% v=%.0f]", self.id, shapeTag,
+            self.snagCount, self.brokenCount, math.floor(minRatio * 100 + 0.5), self.maxNodeSpeed or 0)
         love.graphics.setColor(0.05, 0.08, 0.12, 0.82)
-        love.graphics.rectangle("fill", cx - 98, cy - 10, 196, 16, 4, 4)
+        love.graphics.rectangle("fill", cx - 114, cy - 10, 228, 16, 4, 4)
         love.graphics.setColor(0.92, 0.96, 1.0, 0.95)
-        love.graphics.printf(tag, cx - 98, cy - 9, 196, "center")
+        love.graphics.printf(tag, cx - 114, cy - 9, 228, "center")
     end
 end
 

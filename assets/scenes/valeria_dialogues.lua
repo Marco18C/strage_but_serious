@@ -318,6 +318,144 @@ Dialogues.badRoute = {
     citaRotaTouch = "Por favor, ya te he dicho que lo dejamos aquí. Pulsa [F5] si quieres volver a empezar la cita escuchándome."
 }
 
+-- ============================================================================
+-- ELECCIONES MÚLTIPLES INTERACTIVAS (ETIQUETAS ARRANCABLES CON LA MANO)
+-- ============================================================================
+
+Dialogues.choices = {
+    opening = {
+        speaker = "Val",
+        prompt = "Bueno... aquí estamos oyendo llover. ¿Cómo te apetece que empecemos esta tarde?",
+        options = {
+            { id = "libros",   label = "Cuéntame de ese libro" },
+            { id = "frio",     label = "Ven, que te quito el frío" },
+            { id = "atrevido", label = "Susurrarle algo atrevido" }
+        },
+        replies = {
+            libros = {
+                { speaker = "Tú", text = "Primero cuéntame qué tenía de especial ese libro que cogiste en la librería.", duration = 4.2, tone = "player" },
+                { speaker = "Val", text = "Jaja, me encanta que empieces por ahí... ven, acaríciame despacio mientras te lo cuento.", duration = 4.4, tone = "valAccent" }
+            },
+            frio = {
+                { speaker = "Tú", text = "Primero ven aquí, que sigues helada de la lluvia. ¿Te importa si te ayudo con la ropa despacio?", duration = 4.6, tone = "player" },
+                { speaker = "Val", text = "Qué dulce eres al preguntarlo así... sí, puedes quitarme lo de arriba con cuidado. Qué manos más tibias tienes.", duration = 4.8, tone = "valAccent" }
+            },
+            atrevido = {
+                { speaker = "Tú", text = "Te confieso que desde el café llevo imaginando cómo reaccionarías si te tocara despacio aquí.", duration = 4.6, tone = "player" },
+                { speaker = "Val", text = "¡Oye, qué directo...! Madre mía cómo me has puesto las mejillas... vale, pero empieza con calma, ¿eh?", duration = 4.8, tone = "valHot" }
+            },
+            timeout = {
+                { speaker = "Val", text = "Qué callado te has quedado... bueno, tampoco hace falta hablar si prefieres que hablen tus manos.", duration = 4.4, tone = "valSoft" }
+            }
+        }
+    },
+
+    clothPermission = {
+        speaker = "Val",
+        prompt = "Hace algo de calor ya aquí dentro... ¿qué prefieres hacer con mi ropa?",
+        options = {
+            { id = "despacio", label = "Déjame quitártela despacio" },
+            { id = "puesta",   label = "Déjala puesta un rato más" },
+            { id = "mirar",    label = "Quítate tú un poco la blusa" }
+        },
+        replies = {
+            despacio = {
+                { speaker = "Val", text = "Me encanta que me lo pidas así... cierra la mano y deslízala sin prisa, toda tuya.", duration = 4.4, tone = "valAccent" }
+            },
+            puesta = {
+                { speaker = "Val", text = "Mmm... qué morbo da sentir tus manos a través de la tela. Vale, juguemos así un poco más.", duration = 4.4, tone = "valSoft" }
+            },
+            mirar = {
+                { speaker = "Val", text = "Qué pillo eres... vale, te lo pongo fácil, pero no dejes de mirarme así.", duration = 4.2, tone = "valAccent" }
+            },
+            timeout = {
+                { speaker = "Val", text = "Bueno, ya verás tú cuándo te apetece apartarla... sin prisa.", duration = 3.6, tone = "valSoft" }
+            }
+        }
+    },
+
+    midWhisper = {
+        speaker = "Val",
+        prompt = "Mmm... dime algo al oído mientras sigues, me vuelve loca escuchar tu voz así.",
+        options = {
+            { id = "tierno",    label = "Me encantas así, Val" },
+            { id = "explicito", label = "Estás empapada para mí" },
+            { id = "foco",      label = "Mírame mientras alterno" }
+        },
+        replies = {
+            tierno = {
+                { speaker = "Val", text = "Ay... no me digas eso con esa voz tan bajita que me derrito entera... sigue así, por favor.", duration = 4.4, tone = "valAccent" }
+            },
+            explicito = {
+                { speaker = "Val", text = "¡Uf, joder...! Qué fuerte oírte decir eso... sí, me tienes completamente empapada, sigue profundo...", duration = 4.6, tone = "valHot" }
+            },
+            foco = {
+                { speaker = "Val", text = "No puedo apartar los ojos de ti... alterna arriba y abajo, me estás volviendo loca.", duration = 4.4, tone = "valHot" }
+            },
+            timeout = {
+                { speaker = "Val", text = "Mmm... qué concentrado estás en tus dedos. No hace falta ni que hables...", duration = 3.8, tone = "valSoft" }
+            }
+        }
+    },
+
+    umbralEdging = {
+        speaker = "Val",
+        prompt = "¡Ah...! Estoy justo al borde... ¿me dejas correrme ya o me haces aguantar?",
+        options = {
+            { id = "ahora",   label = "Déjate llevar ya" },
+            { id = "aguanta", label = "Aguanta un poquito más..." }
+        },
+        replies = {
+            ahora = {
+                { speaker = "Val", text = "¡Sí, sí...! No pares, mantén ese ritmo que ya me voy...!", duration = 3.8, tone = "valHot" }
+            },
+            aguanta = {
+                { speaker = "Val", text = "¡Qué malo eres...! Vale, aguanto un segundo más, pero luego llévame hasta el fondo...", duration = 4.2, tone = "valHot" }
+            },
+            timeout = {
+                { speaker = "Val", text = "¡Ah...! No puedes ni parar... ¡sigue así que ya estoy!", duration = 3.6, tone = "valHot" }
+            }
+        }
+    },
+
+    reposoTopic = {
+        speaker = "Val",
+        prompt = "Qué a gusto se está así... mientras me masajeas despacio, ¿de qué hablamos?",
+        options = {
+            { id = "novela",      label = "Cuéntame tu novela secreta" },
+            { id = "primer_pico", label = "¿Cómo sentiste el primer pico?" },
+            { id = "provocar",    label = "¿Vamos a por otra ronda?" }
+        },
+        replies = {
+            provocar = {
+                { speaker = "Val", text = "Jaja, ¡qué insaciable eres! Dame medio minuto más de masaje arriba y te demuestro que aguanto otra...", duration = 4.8, tone = "valHot" }
+            },
+            timeout = {
+                { speaker = "Val", text = "Bueno, tampoco hace falta elegir tema... sigue masajeándome así de rico.", duration = 3.8, tone = "valSoft" }
+            }
+        }
+    },
+
+    incomodaChoice = {
+        speaker = "Val",
+        prompt = "Necesito frenar un segundo... ¿qué vas a hacer ahora?",
+        options = {
+            { id = "perdon",   label = "Perdón, Val. Paro un segundo" },
+            { id = "suave",    label = "Te acaricio muy suave arriba" },
+            { id = "insistir", label = "No exageres, sigamos" }
+        },
+        replies = {
+            suave = {
+                { speaker = "Tú", text = "Vale, perdona. Solo te acaricio arriba muy despacio hasta que estés cómoda.", duration = 4.2, tone = "player" },
+                { speaker = "Val", text = "Así mucho mejor... gracias por bajar el ritmo.", duration = 3.8, tone = "valSoft" }
+            },
+            insistir = {
+                { speaker = "Val", text = "¿Que no exagere? Mira, así no vamos a ningún sitio...", duration = 4.0, tone = "warn" }
+            }
+        }
+    }
+}
+
 -- Mazos progresivos (sensual -> explícito) para fases calientes sin repetir seguido
 Dialogues.exteriorWarm = {
     "Mmm... sí, roza justo el borde así, qué cosquilleo más rico...",

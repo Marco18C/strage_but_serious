@@ -61,13 +61,17 @@ return {
         return (kind == "struct" or kind == "border") and a.collidable and b.collidable
     end,
 
-    -- Dinamica de tejido resistente (no rompible)
+    -- Dinamica de tejido resistente con desgaste progresivo
     damping = 70.95,
     stiffness = 10.88,
     elasticity = 0.82,
     iterations = 6,
     enableShear = true,
     breakable = true,
+    tearThreshold = 1.65,
+    resistance = 100,
+    resistanceWearRate = 55,
+    resistanceRecoveryRate = 4,
     maxStretchRatio = 20.72,
     snagEnabled = true,
     snagReleaseEffort = 1.15,

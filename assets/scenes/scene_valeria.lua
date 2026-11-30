@@ -9,7 +9,7 @@ local BodyMesh = require("src.motor.body_mesh")
 local Limb = require("src.motor.limbs")
 local Cloth = require("src.motor.cloth")
 local Wetness = require("src.motor.wetness")
-local Dialogues = require("src.valeria_dialogues")
+local Dialogues = require("assets.scenes.valeria_dialogues")
 
 local SceneValeria = {}
 SceneValeria.__index = SceneValeria
@@ -289,6 +289,11 @@ function SceneValeria.new(opts)
         calmApologySaid = false,
         conflictCount = 0,
         badTouchCooldown = 0,
+        -- Seguimiento de elecciones interactivas (etiquetas arrancables)
+        openingMood = "libros", -- "libros" | "frio" | "atrevido"
+        edgingBonus = false,
+        pendingChoice = nil,
+        pendingChoiceTimer = 0,
         deckIndices = {},
         chestChatTimer = 0,
         exteriorBookTimer = 0,
@@ -597,11 +602,18 @@ function SceneValeria:setupEntity()
             ent:impulseFace(0, -155)
             scene:applyPhasePhysics("pico", false)
             scene.picoWavesRemaining = (cycles >= 2) and 15 or 11
+            if scene.edgingBonus then
+                scene.picoWavesRemaining = scene.picoWavesRemaining + 5
+                ent:addMeter("confianza", 8)
+            end
             scene.picoWaveTimer = 0
             scene.peakHoldTime = 0
             scene.activeDesire = nil
 
-            if cycles >= 2 then
+            if scene.edgingBonus then
+                scene.edgingBonus = false
+                scene:speak("Val", "¡¡Ah...!! ¡Por hacerme aguantar me ha venido el doble de fuerte...! ¡Dios mío, qué locura...!", 4.8, THEME.sweetColor, true)
+            elseif cycles >= 2 then
                 scene:speak("Val", "¡¡Ah...!! ¡Sí, sí, joder, otra vez...! ¡No puedo más, qué locura...!", 4.6, THEME.sweetColor, true)
             else
                 scene:speak("Val", "¡¡Ah...!! Sí... ¡así! Oh, Dios... me estoy corriendo... no me sueltes...", 4.4, THEME.sweetColor, true)
@@ -744,6 +756,7 @@ function SceneValeria:setupEntity()
 
             local intro = Dialogues.badRoute.incomodaIntro[scene.conflictReason] or Dialogues.badRoute.incomodaIntro.brusquedad
             scene:playThread(intro, true)
+            scene:scheduleChoice("incomodaChoice", 4.8)
         end,
         onUpdate = function(ent, dt)
             -- Si sueltas la mano y le das espacio, bajas su tensión y te disculpas de forma natural
@@ -1388,8 +1401,8 @@ function SceneValeria:setupCloths()
             local st = scene.entity:getState()
             local conf = scene.entity:getMeter("confianza")
 
-            -- Quitarle la ropa de primeras sin haber charlado ni ganado confianza incomoda a Val
-            if (st == "curiosidad" and conf < 26 and scene.storyBeatsHeard == 0) or st == "incomoda" then
+            -- Quitarle la ropa de primeras sin haber charlado ni ganado confianza incomoda a Val (salvo si pidió permiso)
+            if (not scene.flags.clothPermission) and ((st == "curiosidad" and conf < 26 and scene.storyBeatsHeard == 0) or st == "incomoda") then
                 scene.earlyStripCount = scene.earlyStripCount + 1
                 scene:registerMistreatment("ropa", 22, 18, 8)
                 scene.entity:setFace("sorpresa", 1.3, 5)
@@ -1718,6 +1731,227 @@ function SceneValeria:advanceAfterglowTease()
     return false
 end
 
+-- ============================================================================
+-- 3.5 ELECCIONES MÚLTIPLES INTERACTIVAS (ETIQUETAS ARRANCABLES)
+-- ============================================================================
+
+function SceneValeria:scheduleChoice(choiceKey, delay)
+    self.pendingChoice = choiceKey
+    self.pendingChoiceTimer = math.max(0.1, delay or 1.0)
+end
+
+function SceneValeria:triggerChoice(choiceKey)
+    if self.subtitles:hasActiveChoices() then
+        return false
+    end
+    local scene = self
+    local cfg = Dialogues.choices[choiceKey]
+    if not cfg then
+        return false
+    end
+
+    if choiceKey == "opening" then
+        self.flags.choiceOpeningShown = true
+        self.subtitles:showChoices({
+            speaker = cfg.speaker,
+            prompt = cfg.prompt,
+            accentColor = THEME.valAccent,
+            timeout = 18,
+            anchorSide = "right",
+            choices = cfg.options,
+            onSelect = function(choice)
+                scene.openingMood = choice.id
+                scene.storyBeatsHeard = scene.storyBeatsHeard + 1
+                if choice.id == "libros" then
+                    scene.entity:addMeter("confianza", 8)
+                elseif choice.id == "frio" then
+                    scene.flags.clothPermission = true
+                    scene.entity:addMeter("confianza", 14)
+                    scene.entity:addMeter("placer", 6)
+                elseif choice.id == "atrevido" then
+                    scene.entity:addMeter("confianza", 12)
+                    scene.entity:addMeter("placer", 12)
+                    scene.entity:setFace("sorpresa", 1.1, 3)
+                end
+                scene:playThread(cfg.replies[choice.id], true)
+                scene.lastInteractionText = "Arranque elegido: " .. choice.label
+            end,
+            onTimeout = function()
+                scene:playThread(cfg.replies.timeout, true)
+                scene.lastInteractionText = "Arranque en silencio"
+            end
+        })
+        return true
+
+    elseif choiceKey == "clothPermission" then
+        self.flags.choiceClothShown = true
+        self.subtitles:showChoices({
+            speaker = cfg.speaker,
+            prompt = cfg.prompt,
+            accentColor = THEME.valSoft,
+            timeout = 12,
+            anchorSide = "right",
+            choices = cfg.options,
+            onSelect = function(choice)
+                if choice.id == "despacio" then
+                    scene.flags.clothPermission = true
+                    scene.entity:addMeter("confianza", 12)
+                elseif choice.id == "puesta" then
+                    scene.flags.preferOverCloth = true
+                    scene.entity:addMeter("confianza", 8)
+                    scene.entity:addMeter("placer", 8)
+                elseif choice.id == "mirar" then
+                    scene.flags.clothPermission = true
+                    scene.entity:addMeter("confianza", 10)
+                    scene.entity:addMeter("placer", 6)
+                end
+                scene:playThread(cfg.replies[choice.id], true)
+                scene.lastInteractionText = "Elección ropa: " .. choice.label
+            end,
+            onTimeout = function()
+                scene:playThread(cfg.replies.timeout, true)
+            end
+        })
+        return true
+
+    elseif choiceKey == "midWhisper" then
+        local roundKey = (self.entity:getVar("ciclosPico", 0) >= 1) and "choiceWhisperR2" or "choiceWhisperR1"
+        self.flags[roundKey] = true
+        self.subtitles:showChoices({
+            speaker = cfg.speaker,
+            prompt = cfg.prompt,
+            accentColor = THEME.valHot,
+            timeout = 10,
+            anchorSide = "right",
+            choices = cfg.options,
+            onSelect = function(choice)
+                if choice.id == "tierno" then
+                    scene.entity:addMeter("confianza", 10)
+                    scene.entity:addMeter("tension", -14)
+                    scene:addPleasureCapped(9)
+                    scene.entity:setFace("alivio", 1.1, 4)
+                elseif choice.id == "explicito" then
+                    scene:addPleasureCapped(14)
+                    scene.entity:addMeter("sincronia", 10)
+                    scene.entity:setFace("extasis", 1.1, 4)
+                    scene.limb:swingBurst(-2.8, 2.4)
+                    scene.otherLimb:swingBurst(2.8, -2.4)
+                elseif choice.id == "foco" then
+                    scene:addPleasureCapped(11)
+                    scene.entity:addMeter("sincronia", 12)
+                    scene.entity:addMeter("confianza", 6)
+                end
+                scene:playThread(cfg.replies[choice.id], true)
+                scene.lastInteractionText = "Susurro elegido: " .. choice.label
+            end,
+            onTimeout = function()
+                scene.entity:addMeter("sincronia", 6)
+                scene:playThread(cfg.replies.timeout, true)
+                scene.lastInteractionText = "Silencio concentrado"
+            end
+        })
+        return true
+
+    elseif choiceKey == "umbralEdging" then
+        local roundKey = (self.entity:getVar("ciclosPico", 0) >= 1) and "choiceEdgingR2" or "choiceEdgingR1"
+        self.flags[roundKey] = true
+        self.subtitles:showChoices({
+            speaker = cfg.speaker,
+            prompt = cfg.prompt,
+            accentColor = THEME.goldColor,
+            timeout = 9,
+            anchorSide = "right",
+            choices = cfg.options,
+            onSelect = function(choice)
+                if choice.id == "aguanta" then
+                    scene.edgingBonus = true
+                    scene.entity:setMeter("placer", math.min(scene.entity:getMeter("placer"), 84))
+                    scene.peakHoldTime = 0
+                    scene.peakHoldTarget = scene.peakHoldTarget + 0.5
+                    scene.entity:setFace("sorpresa", 1.0, 5)
+                elseif choice.id == "ahora" then
+                    scene.entity:addMeter("placer", 8)
+                    scene.entity:addMeter("sincronia", 10)
+                    scene.peakHoldTime = scene.peakHoldTime + 0.9
+                end
+                scene:playThread(cfg.replies[choice.id], true)
+                scene.lastInteractionText = "Control del umbral: " .. choice.label
+            end,
+            onTimeout = function()
+                scene:playThread(cfg.replies.timeout, true)
+            end
+        })
+        return true
+
+    elseif choiceKey == "reposoTopic" then
+        self.flags.choiceReposoShown = true
+        self.subtitles:showChoices({
+            speaker = cfg.speaker,
+            prompt = cfg.prompt,
+            accentColor = THEME.valSoft,
+            timeout = 14,
+            anchorSide = "right",
+            choices = cfg.options,
+            onSelect = function(choice)
+                scene.afterglowBeatsHeard = scene.afterglowBeatsHeard + 1
+                if choice.id == "novela" then
+                    scene.entity:addMeter("sensibilidad", -16)
+                    scene.entity:addMeter("confianza", 8)
+                    scene:playThread(Dialogues.afterglowChats[2], true)
+                elseif choice.id == "primer_pico" then
+                    scene.entity:addMeter("sensibilidad", -14)
+                    scene:addPleasureCapped(10)
+                    scene:playThread(Dialogues.afterglowChats[5], true)
+                elseif choice.id == "provocar" then
+                    scene.entity:addMeter("sensibilidad", -24)
+                    scene:addPleasureCapped(14)
+                    scene:playThread(cfg.replies.provocar, true)
+                end
+                scene.lastInteractionText = "Sobremesa elegida: " .. choice.label
+            end,
+            onTimeout = function()
+                scene:playThread(cfg.replies.timeout, true)
+            end
+        })
+        return true
+
+    elseif choiceKey == "incomodaChoice" then
+        self.subtitles:showChoices({
+            speaker = cfg.speaker,
+            prompt = cfg.prompt,
+            accentColor = THEME.warnColor,
+            timeout = 14,
+            anchorSide = "right",
+            choices = cfg.options,
+            onSelect = function(choice)
+                if choice.id == "perdon" then
+                    scene.calmApologySaid = true
+                    scene.entity:addMeter("incomodidad", -32)
+                    scene.entity:addMeter("tension", -34)
+                    scene.entity:addMeter("confianza", 6)
+                    scene:playThread(Dialogues.badRoute.apologySpace, true)
+                elseif choice.id == "suave" then
+                    scene.entity:addMeter("incomodidad", -18)
+                    scene.entity:addMeter("tension", -20)
+                    scene:playThread(cfg.replies.suave, true)
+                elseif choice.id == "insistir" then
+                    scene.conflictStrikes = scene.conflictStrikes + 2
+                    scene.entity:addMeter("incomodidad", 36)
+                    scene.entity:addMeter("tension", 24)
+                    scene:playThread(cfg.replies.insistir, true)
+                end
+                scene.lastInteractionText = "Reacción límite: " .. choice.label
+            end,
+            onTimeout = function()
+                scene.lastInteractionText = "Esperando espacio en silencio"
+            end
+        })
+        return true
+    end
+
+    return false
+end
+
 function SceneValeria:registerMistreatment(reason, incDelta, tensionDelta, confPenalty)
     if reason then
         self.conflictReason = reason
@@ -2028,7 +2262,7 @@ function SceneValeria:setupInteractions()
         local speedMult = scene:evaluateRhythm(ev.speed, ev.dt)
         local zoneMult = scene:registerZoneTouch(sideId, ev.dt)
         local covered = scene:isChestCovered()
-        local coverMult = covered and 0.62 or 1.0
+        local coverMult = covered and (scene.flags.preferOverCloth and 0.95 or 0.62) or 1.0
         local openHandBonus = (ev.fingerCount >= 3) and 1.25 or 0.90
 
         ev.part:impulse(ev.vx * 0.045, ev.vy * 0.045)
@@ -2587,10 +2821,16 @@ end
 
 function SceneValeria:setupOpeningNarrative()
     if self.startClothed then
-        self:playThread(Dialogues.openingClothed, true)
+        self:playThread({
+            Dialogues.openingClothed[1],
+            Dialogues.openingClothed[2]
+        }, true)
     else
-        self:playThread(Dialogues.openingUnclothed, true)
+        self:playThread({
+            Dialogues.openingUnclothed[1]
+        }, true)
     end
+    self:scheduleChoice("opening", 4.6)
 end
 
 function SceneValeria:resolveEndingNarrative()
@@ -2623,6 +2863,7 @@ function SceneValeria:resetScene(withClothes)
 
     self.stains:clear()
     self.wetness:clearAll(self:getWetnessTargets())
+    self.subtitles:clearChoices(true)
     self.subtitles:clear()
 
     self.elapsedTime = 0
@@ -2670,6 +2911,10 @@ function SceneValeria:resetScene(withClothes)
     self.calmApologySaid = false
     self.conflictCount = 0
     self.badTouchCooldown = 0
+    self.openingMood = "libros"
+    self.edgingBonus = false
+    self.pendingChoice = nil
+    self.pendingChoiceTimer = 0
     self.peakHoldTarget = 2.4
     self.deckIndices = {}
     self.chestChatTimer = 0
@@ -2761,7 +3006,9 @@ end
 function SceneValeria:mousepressed(vx, vy, button)
     if self.hand:mousepressed(vx, vy, button) then
         self.subtitles:notifyControlUsed("fingers")
+        return
     end
+    self.subtitles:mousepressed(vx, vy, button)
 end
 
 function SceneValeria:mousereleased(vx, vy, button)
@@ -2799,10 +3046,15 @@ function SceneValeria:update(dt)
         end
     end
 
-    -- 1-3. Mano + restricciones de cavidad (orden obligatorio del motor)
+    -- 1-3. Mano + restricciones de cavidad + elecciones físicas (orden obligatorio del motor)
     self.hand:updateControls(clamped)
-    self.interactions:applyConstraints(clamped, self.hand, self.entity, nil, self.cloths)
+    if not self.subtitles:isChoiceGrabbed() then
+        self.interactions:applyConstraints(clamped, self.hand, self.entity, nil, self.cloths)
+    end
     self.hand:updateKinematics(clamped)
+    self.subtitles:update(clamped, self.hand, self.virtualW, self.virtualH)
+
+    local sceneHand = self.subtitles:isChoiceGrabbed() and nil or self.hand
 
     -- Detectar impacto brusco contra tope de profundidad o paredes en la cavidad
     local isConstrained, cInfo = self.hand:isPositionConstrained()
@@ -2953,7 +3205,7 @@ function SceneValeria:update(dt)
     self.arm_der:update(clamped, self.entity, self.bodyMesh)
 
     Cloth.updateAll(self.cloths, clamped, {
-        hand = self.hand,
+        hand = sceneHand,
         entity = self.entity,
         bodyMesh = self.bodyMesh,
         parts = self.entity:getAllParts(),
@@ -2961,7 +3213,42 @@ function SceneValeria:update(dt)
         interactions = self.interactions
     })
 
-    self.interactions:update(clamped, self.hand, self.entity, nil, self.cloths)
+    if sceneHand then
+        self.interactions:update(clamped, sceneHand, self.entity, nil, self.cloths)
+    end
+
+    -- Disparadores de elecciones múltiples interactivas en momentos clave
+    if not self.subtitles:hasActiveChoices() then
+        if self.pendingChoice then
+            self.pendingChoiceTimer = self.pendingChoiceTimer - clamped
+            if self.pendingChoiceTimer <= 0 then
+                local key = self.pendingChoice
+                self.pendingChoice = nil
+                self:triggerChoice(key)
+            end
+        else
+            local stChoice = self.entity:getState()
+            local placerC = self.entity:getMeter("placer")
+            local confC = self.entity:getMeter("confianza")
+            local r2 = (self.entity:getVar("ciclosPico", 0) >= 1)
+
+            if stChoice == "curiosidad" and self.startClothed and self:isChestCovered()
+                and (not self.flags.choiceClothShown) and (not self.flags.clothPermission)
+                and confC >= 24 and self.subtitles:getQueueLength() == 0 then
+                self:triggerChoice("clothPermission")
+            elseif (stChoice == "ritmo" or stChoice == "segundo_despertar") and placerC >= 62
+                and (not self.flags[r2 and "choiceWhisperR2" or "choiceWhisperR1"])
+                and self.subtitles:getQueueLength() == 0 then
+                self:triggerChoice("midWhisper")
+            elseif stChoice == "umbral" and placerC >= 88
+                and (not self.flags[r2 and "choiceEdgingR2" or "choiceEdgingR1"]) then
+                self:triggerChoice("umbralEdging")
+            elseif stChoice == "reposo" and self.afterglowCalmTime >= 4.2
+                and (not self.flags.choiceReposoShown) and self.subtitles:getQueueLength() == 0 then
+                self:triggerChoice("reposoTopic")
+            end
+        end
+    end
 
     -- Ondas parabólicas y espasmos durante el clímax (pico)
     if self.picoWavesRemaining > 0 then
@@ -3000,11 +3287,10 @@ function SceneValeria:update(dt)
         end
     end
 
-    -- 9. Partículas, humedad y subtítulos
+    -- 9. Partículas y humedad (subtítulos ya se actualizaron junto a la mano en el paso 3)
     local wetTargets = self:getWetnessTargets()
     self.stains:update(clamped, wetTargets)
     self.wetness:update(clamped, wetTargets)
-    self.subtitles:update(clamped)
 end
 
 -- ============================================================================
@@ -3294,13 +3580,23 @@ function SceneValeria:draw()
 
     self.entity:draw(self.debugMode, extraLayers)
     self.stains:drawParticles()
-    self.hand:draw(self.debugMode)
-    self.entity:drawForeground(self.debugMode)
-    self:drawRomanticHUD()
-    if self.debugMode then
-        self:drawDebugOverlay()
+    if self.subtitles:isChoiceVisible() and (not self.parts.capsula:isOverlayActive()) then
+        self.entity:drawForeground(self.debugMode)
+        self:drawRomanticHUD()
+        if self.debugMode then
+            self:drawDebugOverlay()
+        end
+        self.subtitles:draw(self.virtualW, self.virtualH, self.debugMode)
+        self.hand:draw(self.debugMode)
+    else
+        self.hand:draw(self.debugMode)
+        self.entity:drawForeground(self.debugMode)
+        self:drawRomanticHUD()
+        if self.debugMode then
+            self:drawDebugOverlay()
+        end
+        self.subtitles:draw(self.virtualW, self.virtualH, self.debugMode)
     end
-    self.subtitles:draw(self.virtualW, self.virtualH)
 end
 
 return SceneValeria
