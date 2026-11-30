@@ -88,16 +88,60 @@ local PHASE_CONFIG = {
         breathSpeed = 4.9,
         cavity = { maxLockFingers = 2, maxDepth = 0.94, wallHalfWidth = 52, softness = 1.18, closed = false }
     },
+    reposo = {
+        chapter = "Fase II · Masaje y sobremesa",
+        idealMinSpeed = 24,
+        idealMaxSpeed = 130,
+        hardMaxSpeed = 230,
+        pleasureCap = 44,
+        pose = "side",
+        breathAmpY = 3.0,
+        breathSpeed = 1.65,
+        cavity = { maxLockFingers = 0, maxDepth = 0.45, wallHalfWidth = 26, softness = 1.12, closed = false }
+    },
+    segundo_despertar = {
+        chapter = "Fase II · Segundo despertar",
+        idealMinSpeed = 100,
+        idealMaxSpeed = 285,
+        hardMaxSpeed = 430,
+        pleasureCap = 92,
+        pose = "angled",
+        breathAmpY = 5.8,
+        breathSpeed = 3.1,
+        cavity = { maxLockFingers = 2, maxDepth = 0.86, wallHalfWidth = 44, softness = 1.15, closed = false }
+    },
     epilogo = {
-        chapter = "Epílogo · Después de la lluvia",
-        idealMinSpeed = 25,
-        idealMaxSpeed = 155,
-        hardMaxSpeed = 280,
+        chapter = "Epílogo · Quedarse a dormir",
+        idealMinSpeed = 22,
+        idealMaxSpeed = 145,
+        hardMaxSpeed = 260,
         pleasureCap = 100,
         pose = "side",
-        breathAmpY = 3.2,
-        breathSpeed = 1.75,
+        breathAmpY = 2.8,
+        breathSpeed = 1.55,
         cavity = { maxLockFingers = 2, maxDepth = 0.86, wallHalfWidth = 46, softness = 1.05, closed = false }
+    },
+    incomoda = {
+        chapter = "Límite · Enfriada",
+        idealMinSpeed = 12,
+        idealMaxSpeed = 95,
+        hardMaxSpeed = 145,
+        pleasureCap = 15,
+        pose = "front",
+        breathAmpY = 2.0,
+        breathSpeed = 2.6,
+        cavity = { maxLockFingers = 0, maxDepth = 0.20, wallHalfWidth = 14, softness = 0.15, closed = true }
+    },
+    cita_rota = {
+        chapter = "Final · Cita terminada",
+        idealMinSpeed = 0,
+        idealMaxSpeed = 0,
+        hardMaxSpeed = 0,
+        pleasureCap = 0,
+        pose = "front",
+        breathAmpY = 1.5,
+        breathSpeed = 1.4,
+        cavity = { maxLockFingers = 0, maxDepth = 0.16, wallHalfWidth = 12, softness = 0.10, closed = true }
     }
 }
 
@@ -223,6 +267,28 @@ function SceneValeria.new(opts)
         bookTriviaIdx = 0,
         coldGuardIdx = 0,
         storyBeatsHeard = 0,
+        -- Seguimiento de Fase II (masaje tranquilo, hipersensibilidad y segundo despertar)
+        afterglowChatIdx = 0,
+        afterglowTeaseIdx = 0,
+        hyperGuardIdx = 0,
+        afterglowBeatsHeard = 0,
+        afterglowMassageTime = 0,
+        afterglowChatTimer = 0,
+        afterglowTeaseTimer = 0,
+        phase2DesireCount = 0,
+        -- Seguimiento de límites, mal trato y reconciliación
+        highTensionTimer = 0,
+        earlyStripCount = 0,
+        earlyIntimateCount = 0,
+        hyperIgnoreCount = 0,
+        roughWarnIdx = 0,
+        conflictReason = "brusquedad", -- "ropa" | "limites" | "brusquedad"
+        conflictReturnState = "curiosidad",
+        conflictStrikes = 0,
+        calmSpaceTimer = 0,
+        calmApologySaid = false,
+        conflictCount = 0,
+        badTouchCooldown = 0,
         deckIndices = {},
         chestChatTimer = 0,
         exteriorBookTimer = 0,
@@ -286,6 +352,8 @@ function SceneValeria:setupEntity()
     e:defineMeter("placer", 0, 0, 100, 1.9)      -- Progreso hacia el pico (con techos dinámicos)
     e:defineMeter("tension", 0, 0, 100, 6.2)     -- Brusquedad / sobrestimulación
     e:defineMeter("sincronia", 20, 0, 100, 4.0)  -- Precisión de ritmo dentro del punto dulce
+    e:defineMeter("sensibilidad", 0, 0, 100, 0.85) -- Hipersensibilidad post-pico (baja con masaje tranquilo)
+    e:defineMeter("incomodidad", 0, 0, 100, 0.45)  -- Acumulación de mal trato / límites ignorados
 
     -- Medidores espejo usados internamente por Entity:drawBody para el pulso visual
     e:defineMeter("energia", 10, 0, 100, 0)
@@ -348,6 +416,10 @@ function SceneValeria:setupEntity()
 
     local scene = self
 
+    local function shouldBreakToIncomoda(ent)
+        return ent:getMeter("incomodidad") >= 62 or scene.highTensionTimer >= 3.2
+    end
+
     -- ACTO 1: Curiosidad (fría al principio: charla de primera cita, libros y preliminares lentos)
     e:addState("curiosidad", {
         initial = true,
@@ -359,6 +431,11 @@ function SceneValeria:setupEntity()
         end,
         transitions = {
             {
+                target = "incomoda",
+                priority = 5,
+                condition = shouldBreakToIncomoda
+            },
+            {
                 target = "confianza",
                 priority = 2,
                 condition = function(ent)
@@ -366,6 +443,7 @@ function SceneValeria:setupEntity()
                         or (scene.desireCompletedCount >= 1 and scene.storyBeatsHeard >= 2)
                     return ent:getMeter("confianza") >= 42
                         and ent:getMeter("placer") >= 24
+                        and ent:getMeter("incomodidad") < 45
                         and enoughChat
                 end
             }
@@ -388,12 +466,18 @@ function SceneValeria:setupEntity()
         end,
         transitions = {
             {
+                target = "incomoda",
+                priority = 5,
+                condition = shouldBreakToIncomoda
+            },
+            {
                 target = "ritmo",
                 priority = 2,
                 condition = function(ent)
                     return ent:getMeter("confianza") >= 60
                         and ent:getMeter("placer") >= 52
                         and ent:getMeter("tension") < 60
+                        and ent:getMeter("incomodidad") < 45
                         and scene.desireCompletedCount >= 1
                 end
             }
@@ -421,6 +505,11 @@ function SceneValeria:setupEntity()
         end,
         transitions = {
             {
+                target = "incomoda",
+                priority = 5,
+                condition = shouldBreakToIncomoda
+            },
+            {
                 target = "umbral",
                 priority = 2,
                 condition = function(ent)
@@ -428,6 +517,7 @@ function SceneValeria:setupEntity()
                         and ent:getMeter("confianza") >= 70
                         and ent:getMeter("sincronia") >= 55
                         and ent:getMeter("tension") < 55
+                        and ent:getMeter("incomodidad") < 45
                         and (scene.desireCompletedCount >= 2 or scene:getRecentZoneVariety() >= 2)
                 end
             },
@@ -445,18 +535,24 @@ function SceneValeria:setupEntity()
     e:addState("umbral", {
         face = "extasis",
         onEnter = function(ent)
+            local secondRound = ent:getVar("ciclosPico", 0) >= 1
             ent.borderColor = { 1.00, 0.42, 0.58, 0.98 }
             scene.peakHoldTime = 0
+            scene.peakHoldTarget = secondRound and 2.8 or 2.4
             scene:applyPhasePhysics("umbral", false)
             scene:selectNextDesire("umbral")
-            local secondRound = ent:getVar("ciclosPico", 0) >= 1
             if secondRound then
-                scene:speak("Val", "¡Ah...! Sí, otra vez ahí dentro... no cambies el ritmo, que me voy a correr muchísimo más fuerte...", 4.4, THEME.valHot, true)
+                scene:speak("Val", "¡Ah...! Sí, otra vez ahí dentro... no cambies el ritmo, que esta vez me voy a correr muchísimo más fuerte...", 4.4, THEME.valHot, true)
             else
                 scene:speak("Val", "¡Ah, joder...! Estoy empapada... no pares ahora, mantén ese ritmo profundo y constante...", 4.4, THEME.valHot, true)
             end
         end,
         transitions = {
+            {
+                target = "incomoda",
+                priority = 5,
+                condition = shouldBreakToIncomoda
+            },
             {
                 target = "pico",
                 priority = 3,
@@ -469,10 +565,21 @@ function SceneValeria:setupEntity()
                 end
             },
             {
+                target = "segundo_despertar",
+                priority = 2,
+                condition = function(ent, stTime)
+                    return ent:getVar("ciclosPico", 0) >= 1
+                        and stTime > 2.5
+                        and (ent:getMeter("placer") < 68 or ent:getMeter("tension") >= 78)
+                end
+            },
+            {
                 target = "ritmo",
                 priority = 1,
                 condition = function(ent, stTime)
-                    return stTime > 2.5 and (ent:getMeter("placer") < 68 or ent:getMeter("tension") >= 78)
+                    return ent:getVar("ciclosPico", 0) == 0
+                        and stTime > 2.5
+                        and (ent:getMeter("placer") < 68 or ent:getMeter("tension") >= 78)
                 end
             }
         }
@@ -489,13 +596,13 @@ function SceneValeria:setupEntity()
             ent:impulse(0, -240)
             ent:impulseFace(0, -155)
             scene:applyPhasePhysics("pico", false)
-            scene.picoWavesRemaining = (cycles >= 2) and 14 or 11
+            scene.picoWavesRemaining = (cycles >= 2) and 15 or 11
             scene.picoWaveTimer = 0
             scene.peakHoldTime = 0
             scene.activeDesire = nil
 
             if cycles >= 2 then
-                scene:speak("Val", "¡¡Ah...!! ¡Sí, sí, joder, no puedo más...! Qué barbaridad...", 4.4, THEME.sweetColor, true)
+                scene:speak("Val", "¡¡Ah...!! ¡Sí, sí, joder, otra vez...! ¡No puedo más, qué locura...!", 4.6, THEME.sweetColor, true)
             else
                 scene:speak("Val", "¡¡Ah...!! Sí... ¡así! Oh, Dios... me estoy corriendo... no me sueltes...", 4.4, THEME.sweetColor, true)
             end
@@ -506,16 +613,222 @@ function SceneValeria:setupEntity()
         end,
         transitions = {
             {
+                target = "reposo",
+                priority = 3,
+                condition = function(ent, stTime)
+                    return ent:getVar("ciclosPico", 0) == 1
+                        and stTime >= 4.6
+                        and scene.picoWavesRemaining <= 0
+                end
+            },
+            {
                 target = "epilogo",
                 priority = 2,
                 condition = function(ent, stTime)
-                    return stTime >= 4.6 and scene.picoWavesRemaining <= 0
+                    return ent:getVar("ciclosPico", 0) >= 2
+                        and stTime >= 5.0
+                        and scene.picoWavesRemaining <= 0
                 end
             }
         }
     })
 
-    -- EPÍLOGO: Afterglow tierno con 3 rutas de final y opción de segundo capítulo
+    -- FASE II · ACTO 1: Reposo / Masaje tranquilo y sobremesa tras el primer pico
+    e:addState("reposo", {
+        face = "alivio",
+        onEnter = function(ent)
+            ent.borderColor = { 0.88, 0.76, 0.96, 0.92 }
+            ent:setMeter("sensibilidad", 100)
+            ent:setMeter("placer", math.min(ent:getMeter("placer"), 12))
+            ent:setMeter("tension", 0)
+            scene.afterglowCalmTime = 0
+            scene.afterglowMassageTime = 0
+            scene.afterglowChatTimer = 0
+            scene.afterglowTeaseTimer = 0
+            scene:applyPhasePhysics("reposo", false)
+            scene:selectNextDesire("reposo")
+
+            local wasRough = (scene.tornCount > 0) or (scene.roughMoments > scene.gentleMoments * 0.45)
+            scene:playThread(wasRough and Dialogues.afterglowIntroPassionate or Dialogues.afterglowIntroGentle, true)
+        end,
+        onUpdate = function(ent, dt)
+            scene.afterglowCalmTime = scene.afterglowCalmTime + dt
+            if ent:getMeter("sensibilidad") <= 30 and not scene.flags.massageRelaxedNotice then
+                scene.flags.massageRelaxedNotice = true
+                scene:speak("Val", Dialogues.micro.massageRelaxed, 4.2, THEME.valAccent, false)
+                if not scene.activeDesire then
+                    scene:selectNextDesire("reposo")
+                end
+            end
+        end,
+        transitions = {
+            {
+                target = "incomoda",
+                priority = 5,
+                condition = shouldBreakToIncomoda
+            },
+            {
+                target = "segundo_despertar",
+                priority = 2,
+                condition = function(ent)
+                    return ent:getMeter("sensibilidad") <= 25
+                        and scene.afterglowBeatsHeard >= 3
+                        and ent:getMeter("placer") >= 34
+                        and ent:getMeter("tension") < 45
+                        and ent:getMeter("incomodidad") < 45
+                end
+            }
+        }
+    })
+
+    -- FASE II · ACTO 2: Segundo despertar (cómplice, sin pudor y más exigente en contraste y profundidad)
+    e:addState("segundo_despertar", {
+        face = "esfuerzo",
+        onEnter = function(ent, prevState)
+            ent.borderColor = { 1.00, 0.50, 0.66, 0.96 }
+            ent:setMeter("sensibilidad", 0)
+            scene:applyPhasePhysics("segundo_despertar", false)
+            scene:selectNextDesire("segundo_despertar")
+            if prevState == "reposo" then
+                scene:playThread(Dialogues.secondAwakeningIntro, true)
+            end
+        end,
+        transitions = {
+            {
+                target = "incomoda",
+                priority = 5,
+                condition = shouldBreakToIncomoda
+            },
+            {
+                target = "umbral",
+                priority = 2,
+                condition = function(ent)
+                    local enoughP2 = (scene.phase2DesireCount >= 2)
+                        or (scene.phase2DesireCount >= 1 and scene:getRecentZoneVariety() >= 3)
+                    return ent:getMeter("placer") >= 82
+                        and ent:getMeter("confianza") >= 75
+                        and ent:getMeter("sincronia") >= 62
+                        and ent:getMeter("tension") < 50
+                        and ent:getMeter("incomodidad") < 45
+                        and enoughP2
+                end
+            }
+        }
+    })
+
+    -- RUTA DE LÍMITES: Incómoda / Enfriada (cierra postura y cavidad; permite disculparse o romper la cita)
+    e:addState("incomoda", {
+        face = "sorpresa",
+        onEnter = function(ent, prevState)
+            scene.conflictCount = scene.conflictCount + 1
+            scene.conflictStrikes = 0
+            scene.calmSpaceTimer = 0
+            scene.calmApologySaid = false
+            scene.highTensionTimer = 0
+            if prevState == "curiosidad" or prevState == "confianza" or prevState == "reposo" then
+                scene.conflictReturnState = prevState
+            elseif prevState == "ritmo" or prevState == "umbral" then
+                scene.conflictReturnState = (ent:getVar("ciclosPico", 0) >= 1) and "reposo" or "confianza"
+            elseif prevState == "segundo_despertar" then
+                scene.conflictReturnState = "reposo"
+            else
+                scene.conflictReturnState = "curiosidad"
+            end
+
+            ent.borderColor = { 0.48, 0.64, 0.88, 0.92 }
+            ent:addMeter("placer", -32)
+            ent:addMeter("confianza", -12)
+            ent:setMeter("incomodidad", math.max(ent:getMeter("incomodidad"), 68))
+            scene:applyPhasePhysics("incomoda", false)
+            scene:selectNextDesire("incomoda")
+
+            local intro = Dialogues.badRoute.incomodaIntro[scene.conflictReason] or Dialogues.badRoute.incomodaIntro.brusquedad
+            scene:playThread(intro, true)
+        end,
+        onUpdate = function(ent, dt)
+            -- Si sueltas la mano y le das espacio, bajas su tensión y te disculpas de forma natural
+            if not scene.hand:isInContact() then
+                scene.calmSpaceTimer = scene.calmSpaceTimer + dt
+                ent:addMeter("tension", -14 * dt)
+                ent:addMeter("incomodidad", -7.5 * dt)
+                if scene.activeDesire and scene.activeDesire.id == "calmar_valeria" then
+                    scene.desireProgress = clamp((1.0 - (ent:getMeter("incomodidad") / 75)) * 100, 0, 100)
+                end
+                if scene.calmSpaceTimer >= 3.0 and not scene.calmApologySaid then
+                    scene.calmApologySaid = true
+                    scene:playThread(Dialogues.badRoute.apologySpace, true)
+                end
+            end
+        end,
+        transitions = {
+            {
+                target = "cita_rota",
+                priority = 4,
+                condition = function(ent)
+                    return ent:getMeter("incomodidad") >= 98
+                        or scene.conflictStrikes >= 3
+                        or scene.conflictCount >= 3
+                end
+            },
+            {
+                target = "curiosidad",
+                priority = 2,
+                condition = function(ent, stTime)
+                    return stTime >= 4.0
+                        and scene.conflictReturnState == "curiosidad"
+                        and ent:getMeter("incomodidad") <= 22
+                        and ent:getMeter("tension") <= 20
+                end
+            },
+            {
+                target = "confianza",
+                priority = 2,
+                condition = function(ent, stTime)
+                    return stTime >= 4.0
+                        and scene.conflictReturnState == "confianza"
+                        and ent:getMeter("incomodidad") <= 22
+                        and ent:getMeter("tension") <= 20
+                end
+            },
+            {
+                target = "reposo",
+                priority = 2,
+                condition = function(ent, stTime)
+                    return stTime >= 4.0
+                        and scene.conflictReturnState == "reposo"
+                        and ent:getMeter("incomodidad") <= 22
+                        and ent:getMeter("tension") <= 20
+                end
+            }
+        },
+        onExit = function(ent, nextState)
+            if nextState ~= "cita_rota" then
+                scene.flags.recoveredFromConflict = true
+                ent:addMeter("confianza", 10)
+                scene:playThread(Dialogues.badRoute.reconciliationDone, true)
+            end
+        end
+    })
+
+    -- FINAL MALO: Cita terminada por ignorar sus límites repetidamente
+    e:addState("cita_rota", {
+        face = "calma",
+        onEnter = function(ent)
+            ent.borderColor = { 0.42, 0.48, 0.62, 0.90 }
+            ent:setMeter("placer", 0)
+            ent:setMeter("sincronia", 0)
+            ent:setMeter("incomodidad", 100)
+            ent:setVar("ruta", "cita_rota")
+            scene.endingUnlocked = "cita_rota"
+            scene.activeDesire = nil
+            scene:applyPhasePhysics("cita_rota", false)
+            local lines = Dialogues.badRoute.citaRota[scene.conflictReason] or Dialogues.badRoute.citaRota.brusquedad
+            scene:playThread(lines, true)
+        end,
+        transitions = {}
+    })
+
+    -- EPÍLOGO DEFINITIVO: Quedarse a dormir tras culminar la Fase II (con 3 finales rejugables)
     e:addState("epilogo", {
         face = "alivio",
         onEnter = function(ent)
@@ -526,20 +839,11 @@ function SceneValeria:setupEntity()
         end,
         onUpdate = function(ent, dt)
             scene.afterglowCalmTime = scene.afterglowCalmTime + dt
-            if ent:getMeter("placer") > 24 and scene.afterglowCalmTime < 6.0 then
+            if ent:getMeter("placer") > 18 and scene.afterglowCalmTime < 6.0 then
                 ent:addMeter("placer", -8 * dt)
             end
         end,
-        transitions = {
-            {
-                target = "ritmo",
-                priority = 2,
-                condition = function(ent, stTime)
-                    -- Permite un segundo capítulo ("Capítulo extra") si sigues acariciándola tras el afterglow
-                    return stTime >= 7.5 and ent:getMeter("placer") >= 58 and ent:getMeter("tension") < 45
-                end
-            }
-        }
+        transitions = {}
     })
 
     self.entity = e
@@ -1047,9 +1351,12 @@ function SceneValeria:setupCloths()
             return
         end
 
+        local st = scene.entity:getState()
+        local isColdOrGuard = (st == "curiosidad" and scene.entity:getMeter("confianza") < 32) or st == "incomoda" or st == "cita_rota"
+
         scene.tornCount = scene.tornCount + 1
-        scene.roughMoments = scene.roughMoments + 2
-        scene.entity:addMeter("tension", 16)
+        scene.roughMoments = scene.roughMoments + 2.5
+        scene:registerMistreatment("ropa", isColdOrGuard and 26 or 14, 22, isColdOrGuard and 10 or 3)
         scene.entity:setFace("sorpresa", 1.2, 5)
         scene.entity:impulse(35, -35)
         scene.stains:emitBurst({
@@ -1062,10 +1369,14 @@ function SceneValeria:setupCloths()
             landingOffsetMin = 35,
             landingOffsetMax = 100
         })
-        if scene.tornCount == 1 then
-            scene:speak("Val", "¡Eh, que me has roto " .. garmentName .. "! Madre mía qué prisas... aunque confieso que me ha dado un vuelco el corazón.", 4.4, THEME.warnColor, true)
-        else
-            scene:speak("Val", "Madre mía, eres un impaciente... me voy a quedar sin ropa sana hoy.", 3.6, THEME.warnColor, true)
+        if st ~= "cita_rota" then
+            if isColdOrGuard then
+                scene:speak("Val", Dialogues.badRoute.tornClothCold, 4.4, THEME.warnColor, true)
+            elseif scene.tornCount == 1 then
+                scene:speak("Val", "¡Eh, que me has roto " .. garmentName .. "! Madre mía qué prisas... aunque confieso que me ha dado un vuelco el corazón.", 4.4, THEME.warnColor, true)
+            else
+                scene:speak("Val", "Madre mía, eres un impaciente... me voy a quedar sin ropa sana hoy.", 3.6, THEME.warnColor, true)
+            end
         end
         scene.lastInteractionText = "Prenda rasgada: " .. ev.clothId
     end
@@ -1074,6 +1385,20 @@ function SceneValeria:setupCloths()
         if not scene.flags["cleared_" .. ev.clothId] then
             scene.flags["cleared_" .. ev.clothId] = true
             scene.removedUpperCount = scene.removedUpperCount + 1
+            local st = scene.entity:getState()
+            local conf = scene.entity:getMeter("confianza")
+
+            -- Quitarle la ropa de primeras sin haber charlado ni ganado confianza incomoda a Val
+            if (st == "curiosidad" and conf < 26 and scene.storyBeatsHeard == 0) or st == "incomoda" then
+                scene.earlyStripCount = scene.earlyStripCount + 1
+                scene:registerMistreatment("ropa", 22, 18, 8)
+                scene.entity:setFace("sorpresa", 1.3, 5)
+                local idx = math.min(scene.earlyStripCount, #Dialogues.badRoute.earlyStripTop)
+                scene:speak("Val", Dialogues.badRoute.earlyStripTop[idx], 4.6, THEME.warnColor, true)
+                scene.lastInteractionText = "Ropa retirada demasiado pronto (" .. ev.clothId .. ")"
+                return
+            end
+
             scene.gentleMoments = scene.gentleMoments + 2
             scene.entity:addMeter("confianza", 14)
             scene.entity:addMeter("placer", 6)
@@ -1362,10 +1687,66 @@ function SceneValeria:advanceBookTrivia()
     return false
 end
 
+function SceneValeria:advanceAfterglowChat()
+    if self.afterglowChatIdx >= #Dialogues.afterglowChats then
+        return false
+    end
+    local nextIdx = self.afterglowChatIdx + 1
+    if self:playThread(Dialogues.afterglowChats[nextIdx], false) then
+        self.afterglowChatIdx = nextIdx
+        self.afterglowBeatsHeard = self.afterglowBeatsHeard + 1
+        self.entity:addMeter("confianza", 3.5)
+        self.entity:addMeter("sensibilidad", -10)
+        self.lastInteractionText = string.format("Sobremesa y vida (%d/%d)", self.afterglowChatIdx, #Dialogues.afterglowChats)
+        return true
+    end
+    return false
+end
+
+function SceneValeria:advanceAfterglowTease()
+    if self.afterglowTeaseIdx >= #Dialogues.afterglowTease then
+        return false
+    end
+    local nextIdx = self.afterglowTeaseIdx + 1
+    if self:playThread(Dialogues.afterglowTease[nextIdx], false) then
+        self.afterglowTeaseIdx = nextIdx
+        self.afterglowBeatsHeard = self.afterglowBeatsHeard + 1
+        self.entity:addMeter("confianza", 2.5)
+        self.lastInteractionText = string.format("Chispa en reposo (%d/%d)", self.afterglowTeaseIdx, #Dialogues.afterglowTease)
+        return true
+    end
+    return false
+end
+
+function SceneValeria:registerMistreatment(reason, incDelta, tensionDelta, confPenalty)
+    if reason then
+        self.conflictReason = reason
+    end
+    if incDelta and incDelta > 0 then
+        self.entity:addMeter("incomodidad", incDelta)
+    end
+    if tensionDelta and tensionDelta > 0 then
+        self.entity:addMeter("tension", tensionDelta)
+    end
+    if confPenalty and confPenalty > 0 then
+        self.entity:addMeter("confianza", -confPenalty)
+    end
+    if self.entity:getState() == "incomoda" and self.badTouchCooldown <= 0 then
+        self.badTouchCooldown = 2.0
+        self.conflictStrikes = self.conflictStrikes + 1
+        local idx = math.min(self.conflictStrikes, #Dialogues.badRoute.incomodaInsist)
+        self:speak("Val", Dialogues.badRoute.incomodaInsist[idx], 3.8, THEME.warnColor, true)
+    end
+end
+
 function SceneValeria:getWarmthLabel()
     local st = self.entity:getState()
     local conf = self.entity:getMeter("confianza")
-    if st == "curiosidad" then
+    if st == "cita_rota" then
+        return "Cita terminada", THEME.warnColor
+    elseif st == "incomoda" then
+        return "Incómoda · Cerrada", THEME.warnColor
+    elseif st == "curiosidad" then
         if conf < 26 then
             return "Fría · Charlando", THEME.valSoft
         end
@@ -1374,10 +1755,18 @@ function SceneValeria:getWarmthLabel()
         return "Cálida · Receptiva", THEME.valAccent
     elseif st == "ritmo" then
         return "Encendida · Sin filtro", THEME.valHot
+    elseif st == "reposo" then
+        local sens = self.entity:getMeter("sensibilidad")
+        if sens > 45 then
+            return "Hipersensible · Masaje", THEME.valSoft
+        end
+        return "Relajada · Despertando", THEME.valAccent
+    elseif st == "segundo_despertar" then
+        return "Muy encendida · Ronda II", THEME.valHot
     elseif st == "umbral" then
-        return "Al límite", THEME.goldColor
+        return (self.entity:getVar("ciclosPico", 0) >= 1) and "Al límite · 2.º pico" or "Al límite", THEME.goldColor
     elseif st == "pico" then
-        return "Clímax", THEME.sweetColor
+        return (self.entity:getVar("ciclosPico", 0) >= 2) and "2.º Clímax" or "Clímax", THEME.sweetColor
     else
         return "Acalorada · En calma", THEME.valSoft
     end
@@ -1399,27 +1788,27 @@ function SceneValeria:evaluateRhythm(speed, dt)
         self.speedQuality = "sweet"
         self.entity:addMeter("sincronia", 24 * dt)
         self.entity:addMeter("tension", -6 * dt)
+        self.entity:addMeter("incomodidad", -3.0 * dt)
         self.gentleMoments = self.gentleMoments + dt
         return 1.28
     elseif speed <= cfg.hardMaxSpeed then
         self.speedQuality = "fast"
         self.entity:addMeter("sincronia", -8 * dt)
-        self.entity:addMeter("tension", 12 * dt)
+        self.entity:addMeter("tension", 14 * dt)
+        self.entity:addMeter("incomodidad", 4.5 * dt)
         return 0.75
     else
         self.speedQuality = "rough"
         self.entity:addMeter("sincronia", -26 * dt)
-        self.entity:addMeter("tension", 34 * dt)
-        self.roughMoments = self.roughMoments + dt * 2.0
+        self.entity:addMeter("tension", 36 * dt)
+        self.entity:addMeter("incomodidad", 14.5 * dt)
+        self.conflictReason = "brusquedad"
+        self.roughMoments = self.roughMoments + dt * 2.2
         if self.tensionWarnCooldown <= 0 then
-            self.tensionWarnCooldown = 4.2
+            self.tensionWarnCooldown = 3.6
             self.entity:setFace("sorpresa", 0.9, 4)
-            local st = self.entity:getState()
-            if st == "curiosidad" or st == "confianza" then
-                self:speak("Val", "Eh, despacio... no corras tanto, que quiero sentirlo bien.", 3.2, THEME.warnColor, true)
-            else
-                self:speak("Val", "¡Para un segundo, demasiado brusco! Baja un poco el ritmo...", 3.0, THEME.warnColor, true)
-            end
+            self.roughWarnIdx = math.min(self.roughWarnIdx + 1, #Dialogues.badRoute.roughSpeedWarnings)
+            self:speak("Val", Dialogues.badRoute.roughSpeedWarnings[self.roughWarnIdx], 3.4, THEME.warnColor, true)
         end
         return 0.25
     end
@@ -1531,10 +1920,70 @@ function SceneValeria:selectNextDesire(phaseName)
                 doneLine = "No sé ni dónde mirarte... cuando me tocas arriba y abajo a la vez me vuelvo loca..."
             }
         end
+    elseif phaseName == "reposo" then
+        if self.entity:getMeter("sensibilidad") > 30 then
+            self.activeDesire = {
+                id = "masaje_tranquilo",
+                title = "Masajea con calma ambos pechos mientras charláis",
+                hint = "Mano abierta y ritmo muy suave para bajar la hipersensibilidad",
+                rewardConfianza = 8,
+                rewardPlacer = 8,
+                doneLine = "Mmm... qué maravilla de masaje. Ya me siento mucho más relajada..."
+            }
+        else
+            self.activeDesire = {
+                id = "reavivar_suave",
+                title = "Roza despacio el borde exterior para volver a encenderla",
+                hint = "Cuando ya esté tranquila, despiértala sin brusquedad",
+                rewardConfianza = 6,
+                rewardPlacer = 12,
+                doneLine = "Oye... mira cómo me has vuelto a poner sin darme ni cuenta..."
+            }
+        end
+    elseif phaseName == "segundo_despertar" then
+        local mod = self.phase2DesireCount % 3
+        if mod == 0 then
+            self.activeDesire = {
+                id = "despertar_borde",
+                title = "Juega despacio por el borde exterior antes de entrar",
+                hint = "Punto dulce en exterior para avivar la segunda ronda",
+                rewardConfianza = 8,
+                rewardPlacer = 12,
+                doneLine = "Mmm... sí, ahora estoy todavía más sensible que antes..."
+            }
+        elseif mod == 1 then
+            self.activeDesire = {
+                id = "contraste_pecho_interior",
+                title = "Alterna pecho y 2 dedos (W+E) dentro con sincronía",
+                hint = "Combina caricia arriba y ritmo vertical abajo sin perder cadencia",
+                rewardConfianza = 10,
+                rewardPlacer = 14,
+                doneLine = "¡Joder...! Cuando alternas arriba y dentro me dejas temblando entera..."
+            }
+        else
+            self.activeDesire = {
+                id = "profundo_sostenido",
+                title = "Ritmo profundo y constante con 2 dedos (prof >= 0.58)",
+                hint = "Llega bien al fondo con W+E en el punto dulce sin chocar",
+                rewardConfianza = 10,
+                rewardPlacer = 14,
+                doneLine = "¡Ah...! Qué hondo llegas ahora... sigue así, no cambies nada..."
+            }
+        end
+    elseif phaseName == "incomoda" then
+        self.activeDesire = {
+            id = "calmar_valeria",
+            title = "Dale espacio (suelta Espacio) o acaricia muy suave arriba",
+            hint = "Baja su incomodidad y tensión; no la toques abajo ni corras",
+            rewardConfianza = 8,
+            rewardPlacer = 0,
+            doneLine = "Gracias por parar... ya respiro mejor."
+        }
     elseif phaseName == "umbral" then
+        local secondRound = self.entity:getVar("ciclosPico", 0) >= 1
         self.activeDesire = {
             id = "sostener_umbral",
-            title = "Mantén el ritmo profundo y limpio hasta el pico",
+            title = secondRound and "Sostén el ritmo profundo para el 2.º pico" or "Mantén el ritmo profundo y limpio hasta el pico",
             hint = "Sincronía >= 60%, Tensión < 55%, sin brusquedad",
             rewardConfianza = 8,
             rewardPlacer = 8,
@@ -1553,6 +2002,9 @@ function SceneValeria:advanceDesire(desireId, amount)
     if self.desireProgress >= 100 then
         local finished = self.activeDesire
         self.desireCompletedCount = self.desireCompletedCount + 1
+        if self.entity:getState() == "segundo_despertar" then
+            self.phase2DesireCount = self.phase2DesireCount + 1
+        end
         self.entity:addMeter("confianza", finished.rewardConfianza or 10)
         self:addPleasureCapped(finished.rewardPlacer or 10)
         self.entity:setFace("alivio", 1.1, 4)
@@ -1598,13 +2050,71 @@ function SceneValeria:setupInteractions()
             scene.sameChestSideTime = 0
         end
 
+        if st == "cita_rota" then
+            if scene.badTouchCooldown <= 0 then
+                scene.badTouchCooldown = 3.2
+                scene:speak("Val", Dialogues.badRoute.citaRotaTouch, 3.8, THEME.warnColor, true)
+            end
+            scene.lastInteractionText = "Cita terminada: no responde a más caricias"
+            return
+        end
+
+        if st == "incomoda" then
+            if ev.speed <= 95 and ev.fingerCount >= 3 then
+                scene.entity:addMeter("tension", -16 * ev.dt)
+                scene.entity:addMeter("incomodidad", -14 * ev.dt)
+                scene.entity:addMeter("confianza", 4 * ev.dt)
+                if scene.activeDesire and scene.activeDesire.id == "calmar_valeria" then
+                    scene.desireProgress = clamp((1.0 - (scene.entity:getMeter("incomodidad") / 75)) * 100, 0, 100)
+                end
+                scene.lastInteractionText = "Calmando a Valeria con suavidad arriba"
+            elseif ev.speed > 135 then
+                scene:registerMistreatment("brusquedad", 16 * ev.dt + 6, 14, 4)
+                scene.lastInteractionText = "Demasiado brusco estando incómoda"
+            end
+            return
+        end
+
         if st == "epilogo" then
             scene.entity:addMeter("confianza", 4 * ev.dt)
-            scene.entity:addMeter("tension", -12 * ev.dt)
-            if scene.afterglowCalmTime > 5.0 and speedMult >= 0.72 then
-                scene.entity:addMeter("placer", 12 * ev.dt)
+            scene.entity:addMeter("tension", -14 * ev.dt)
+            scene.lastInteractionText = "Caricia tranquila en el epílogo"
+            return
+        end
+
+        -- FASE II: Masaje tranquilo tras el primer pico (baja hipersensibilidad y charla de la vida)
+        if st == "reposo" then
+            if scene.speedQuality == "sweet" or scene.speedQuality == "slow" then
+                scene.afterglowMassageTime = scene.afterglowMassageTime + ev.dt
+                scene.entity:addMeter("sensibilidad", -15.5 * ev.dt * openHandBonus)
+                scene.entity:addMeter("confianza", 5 * ev.dt * openHandBonus)
+                scene.entity:addMeter("tension", -16 * ev.dt)
+                scene.entity:setFace("alivio", 0.65, 2)
+
+                -- Una vez relajada, el masaje empieza a despertar suavemente el deseo otra vez
+                if scene.entity:getMeter("sensibilidad") <= 50 then
+                    scene:addPleasureCapped(7.5 * ev.dt * speedMult * openHandBonus)
+                else
+                    scene:addPleasureCapped(3.0 * ev.dt * speedMult)
+                end
+
+                if scene.activeDesire and scene.activeDesire.id == "masaje_tranquilo" and ev.fingerCount >= 3 then
+                    local altBoost = (scene.chestAltLast and scene.chestAltLast ~= sideId) and 1.65 or 1.0
+                    scene.chestAltLast = sideId
+                    scene:advanceDesire("masaje_tranquilo", 20 * ev.dt * altBoost)
+                end
+
+                scene.afterglowChatTimer = scene.afterglowChatTimer + ev.dt
+                if scene.afterglowChatTimer >= 3.0 then
+                    if scene:advanceAfterglowChat() then
+                        scene.afterglowChatTimer = 0
+                    end
+                end
+            else
+                -- Masaje demasiado brusco durante el reposo
+                scene.entity:addMeter("tension", 14 * ev.dt)
             end
-            scene.lastInteractionText = "Caricia suave en el pecho (afterglow)"
+            scene.lastInteractionText = string.format("Masaje tranquilo (%s) | sens=%d%%", sideId, math.floor(scene.entity:getMeter("sensibilidad") + 0.5))
             return
         end
 
@@ -1623,6 +2133,11 @@ function SceneValeria:setupInteractions()
         elseif scene.activeDesire and scene.activeDesire.id == "alternar_zonas" then
             if scene:getRecentZoneVariety() >= 3 and scene.speedQuality == "sweet" then
                 scene:advanceDesire("alternar_zonas", 30 * ev.dt)
+            end
+        elseif scene.activeDesire and scene.activeDesire.id == "contraste_pecho_interior" then
+            local interiorRecent = (scene.elapsedTime - (scene.zoneRecentTouch.interior or -100)) <= 8.0
+            if interiorRecent and (scene.speedQuality == "sweet" or scene.speedQuality == "slow") then
+                scene:advanceDesire("contraste_pecho_interior", 34 * ev.dt)
             end
         end
 
@@ -1681,6 +2196,42 @@ function SceneValeria:setupInteractions()
             local conf = scene.entity:getMeter("confianza")
             local isStillCold = (st == "curiosidad") or (st == "confianza" and conf < 52)
 
+            if st == "cita_rota" then
+                if scene.badTouchCooldown <= 0 then
+                    scene.badTouchCooldown = 3.2
+                    scene:speak("Val", Dialogues.badRoute.citaRotaTouch, 3.8, THEME.warnColor, true)
+                end
+                return
+            end
+
+            if st == "incomoda" then
+                scene.entity:setFace("sorpresa", 0.9, 5)
+                scene.limb:swingBurst(-2.6, 2.2)
+                scene.otherLimb:swingBurst(2.6, -2.2)
+                scene:registerMistreatment("limites", 18, 16, 6)
+                scene.lastInteractionText = "Límite ignorado en estado incómoda"
+                return
+            end
+
+            -- Tocar su zona íntima de primeras sin haber charlado ni calentado arriba la incomoda
+            if st == "curiosidad" and conf < 22 and scene.storyBeatsHeard == 0 then
+                scene.entity:setFace("sorpresa", 1.0, 5)
+                scene.limb:swingBurst(-2.0, 1.8)
+                scene.otherLimb:swingBurst(2.0, -1.8)
+                if scene.tensionWarnCooldown <= 0 then
+                    scene.tensionWarnCooldown = 2.6
+                    scene.earlyIntimateCount = scene.earlyIntimateCount + 1
+                    local idx = math.min(scene.earlyIntimateCount, #Dialogues.badRoute.earlyIntimateTouch)
+                    scene:speak("Val", Dialogues.badRoute.earlyIntimateTouch[idx], 4.4, THEME.warnColor, true)
+                    scene:registerMistreatment("limites", 16 + scene.earlyIntimateCount * 4, 16, 6)
+                else
+                    scene.entity:addMeter("tension", 12 * ev.dt)
+                    scene.entity:addMeter("incomodidad", 8 * ev.dt)
+                end
+                scene.lastInteractionText = "Contacto íntimo prematuro sin preliminares"
+                return
+            end
+
             if not scene.flags.firstTouch then
                 scene.flags.firstTouch = true
                 scene:speak("Val", Dialogues.micro.firstTouch, 4.0, THEME.valAccent, false)
@@ -1704,6 +2255,55 @@ function SceneValeria:setupInteractions()
                 return
             end
 
+            -- En reposo (Fase II): hipersensible al principio; al calmarse, el roce exterior despierta la segunda ronda
+            if st == "reposo" then
+                local sens = scene.entity:getMeter("sensibilidad")
+                local speedMult = scene:evaluateRhythm(ev.speed, ev.dt)
+                if sens > 48 or scene.speedQuality == "fast" or scene.speedQuality == "rough" then
+                    scene.entity:addMeter("tension", 18 * ev.dt)
+                    scene.entity:setFace("sorpresa", 0.75, 4)
+                    scene.limb:swingBurst(-2.2, 2.0)
+                    scene.otherLimb:swingBurst(2.2, -2.0)
+                    if scene.tensionWarnCooldown <= 0 then
+                        scene.tensionWarnCooldown = 3.2
+                        scene.hyperIgnoreCount = scene.hyperIgnoreCount + 1
+                        if scene.hyperIgnoreCount >= 3 then
+                            scene:registerMistreatment("limites", 20, 18, 6)
+                            scene:speak("Val", Dialogues.badRoute.hyperInsist, 4.4, THEME.warnColor, true)
+                        else
+                            scene.hyperGuardIdx = (scene.hyperGuardIdx % #Dialogues.hypersensitiveGuard) + 1
+                            scene:speak("Val", Dialogues.hypersensitiveGuard[scene.hyperGuardIdx], 4.2, THEME.valSoft, true)
+                            scene.entity:addMeter("incomodidad", 8)
+                        end
+                    end
+                    scene.lastInteractionText = "Exterior en reposo: todavía hipersensible"
+                    return
+                end
+
+                local zoneMult = scene:registerZoneTouch("exterior", ev.dt)
+                scene.entity:addMeter("sensibilidad", -8.0 * ev.dt)
+                scene.entity:addMeter("confianza", 6.0 * ev.dt * speedMult)
+                scene:addPleasureCapped(13.0 * ev.dt * speedMult * zoneMult)
+
+                if scene.activeDesire and scene.activeDesire.id == "reavivar_suave" then
+                    if scene.speedQuality == "sweet" or scene.speedQuality == "slow" then
+                        scene:advanceDesire("reavivar_suave", 34 * ev.dt)
+                    end
+                end
+
+                if scene.speedQuality == "sweet" or scene.speedQuality == "slow" then
+                    scene.afterglowTeaseTimer = scene.afterglowTeaseTimer + ev.dt
+                    if scene.afterglowTeaseTimer >= 2.4 then
+                        if scene:advanceAfterglowTease() then
+                            scene.afterglowTeaseTimer = 0
+                        end
+                    end
+                end
+
+                scene.lastInteractionText = string.format("Exterior suave (reposo) | sens=%d%%", math.floor(sens + 0.5))
+                return
+            end
+
             local speedMult = scene:evaluateRhythm(ev.speed, ev.dt)
             local zoneMult = scene:registerZoneTouch("exterior", ev.dt)
 
@@ -1722,6 +2322,10 @@ function SceneValeria:setupInteractions()
                 if scene.speedQuality == "sweet" then
                     scene:advanceDesire("borde_calido", 32 * ev.dt)
                 end
+            elseif scene.activeDesire and scene.activeDesire.id == "despertar_borde" then
+                if scene.speedQuality == "sweet" then
+                    scene:advanceDesire("despertar_borde", 36 * ev.dt)
+                end
             elseif scene.activeDesire and scene.activeDesire.id == "alternar_zonas" then
                 if scene:getRecentZoneVariety() >= 3 and scene.speedQuality == "sweet" then
                     scene:advanceDesire("alternar_zonas", 32 * ev.dt)
@@ -1736,6 +2340,8 @@ function SceneValeria:setupInteractions()
                         scene.exteriorBookTimer = 0
                     end
                 end
+            elseif st == "segundo_despertar" and math.random() < 0.05 then
+                scene:speak("Val", scene:nextFromDeck("phase2Exterior", Dialogues.phase2Exterior), 3.6, THEME.valHot, false)
             elseif (not isStillCold) and math.random() < 0.05 then
                 local line = scene:nextFromDeck("exteriorWarm", Dialogues.exteriorWarm)
                 scene:speak("Val", line, 3.6, THEME.valAccent, false)
@@ -1746,7 +2352,7 @@ function SceneValeria:setupInteractions()
         end
     })
 
-    -- 4. Intento de entrar cuando aún está fría/cerrada (en Acto 1: Curiosidad)
+    -- 4. Intento de entrar cuando aún está fría/cerrada (Acto 1) o hipersensible (Fase II reposo)
     inter:register({
         id = "interior_bloqueado_hint",
         partId = "capsula_cavidad",
@@ -1757,15 +2363,54 @@ function SceneValeria:setupInteractions()
         priority = 3,
         callback = function(ev)
             local st = scene.entity:getState()
-            if st == "curiosidad" and not scene:isCavityCovered() then
-                scene.entity:addMeter("tension", 7)
+            if st == "cita_rota" then
+                if scene.badTouchCooldown <= 0 then
+                    scene.badTouchCooldown = 3.2
+                    scene:speak("Val", Dialogues.badRoute.citaRotaTouch, 3.8, THEME.warnColor, true)
+                end
+                return
+            elseif st == "incomoda" then
+                scene.entity:setFace("sorpresa", 1.0, 5)
+                scene.limb:swingBurst(-2.6, 2.2)
+                scene.otherLimb:swingBurst(2.6, -2.2)
+                scene:registerMistreatment("limites", 20, 18, 8)
+                scene.lastInteractionText = "Intento de entrar estando incómoda"
+                return
+            elseif st == "curiosidad" and not scene:isCavityCovered() then
                 scene.entity:setFace("sorpresa", 0.9, 3)
-                scene.coldGuardIdx = (scene.coldGuardIdx % #Dialogues.coldBelowGuard) + 1
-                scene:speak("Val", Dialogues.coldBelowGuard[scene.coldGuardIdx], 4.2, THEME.valSoft, true)
+                if scene.entity:getMeter("confianza") < 24 and scene.storyBeatsHeard == 0 then
+                    scene.earlyIntimateCount = scene.earlyIntimateCount + 1
+                    local idx = math.min(scene.earlyIntimateCount, #Dialogues.badRoute.earlyIntimateTouch)
+                    scene:registerMistreatment("limites", 18, 16, 6)
+                    scene:speak("Val", Dialogues.badRoute.earlyIntimateTouch[idx], 4.4, THEME.warnColor, true)
+                else
+                    scene.entity:addMeter("tension", 9)
+                    scene.entity:addMeter("incomodidad", 8)
+                    scene.conflictReason = "limites"
+                    scene.coldGuardIdx = (scene.coldGuardIdx % #Dialogues.coldBelowGuard) + 1
+                    scene:speak("Val", Dialogues.coldBelowGuard[scene.coldGuardIdx], 4.2, THEME.valSoft, true)
+                end
                 scene.lastInteractionText = "Aún está fría: charla y caricias lentas primero"
+            elseif st == "reposo" and not scene:isCavityCovered() then
+                scene.entity:setFace("sorpresa", 1.0, 4)
+                scene.limb:swingBurst(-2.4, 2.2)
+                scene.otherLimb:swingBurst(2.4, -2.2)
+                scene.hyperIgnoreCount = scene.hyperIgnoreCount + 1
+                if scene.hyperIgnoreCount >= 3 then
+                    scene:registerMistreatment("limites", 22, 18, 6)
+                    scene:speak("Val", Dialogues.badRoute.hyperInsist, 4.4, THEME.warnColor, true)
+                else
+                    scene.entity:addMeter("tension", 10)
+                    scene.entity:addMeter("incomodidad", 9)
+                    scene.hyperGuardIdx = (scene.hyperGuardIdx % #Dialogues.hypersensitiveGuard) + 1
+                    scene:speak("Val", Dialogues.hypersensitiveGuard[scene.hyperGuardIdx], 4.4, THEME.valSoft, true)
+                end
+                scene.lastInteractionText = "Hipersensible tras el pico: masaje tranquilo arriba"
             elseif st == "confianza" and ev.fingerCount >= 2 and not scene:isCavityCovered() then
-                scene.entity:addMeter("tension", 6)
-                scene:speak("Val", "Oye, despacio... empieza con un solo dedo primero, ¿sí? Contrae los demás.", 3.8, THEME.valSoft, true)
+                scene.entity:addMeter("tension", 9)
+                scene.entity:addMeter("incomodidad", 10)
+                scene.conflictReason = "limites"
+                scene:speak("Val", Dialogues.badRoute.twoFingersTooSoon, 4.0, THEME.warnColor, true)
                 scene.lastInteractionText = "En Confianza prefiere empezar con 1 dedo"
             end
         end
@@ -1847,6 +2492,16 @@ function SceneValeria:setupInteractions()
                     if scene:getRecentZoneVariety() >= 3 then
                         scene:advanceDesire("alternar_zonas", 34 * ev.dt)
                     end
+                elseif scene.activeDesire and scene.activeDesire.id == "contraste_pecho_interior" then
+                    local chestRecent = ((scene.elapsedTime - (scene.zoneRecentTouch.chest_l or -100)) <= 8.0)
+                        or ((scene.elapsedTime - (scene.zoneRecentTouch.chest_r or -100)) <= 8.0)
+                    if chestRecent then
+                        scene:advanceDesire("contraste_pecho_interior", 34 * ev.dt)
+                    end
+                elseif scene.activeDesire and scene.activeDesire.id == "profundo_sostenido" then
+                    if ev.depth >= 0.58 then
+                        scene:advanceDesire("profundo_sostenido", 34 * ev.dt)
+                    end
                 end
             end
 
@@ -1868,8 +2523,13 @@ function SceneValeria:setupInteractions()
                 scene.arm_der:swingBurst(dirSign * 2.4, -dirSign * 2.6)
             end
 
+            local secondRound = scene.entity:getVar("ciclosPico", 0) >= 1
             if st == "umbral" and scene.speedQuality == "sweet" and math.random() < 0.06 then
-                scene:speak("Val", scene:nextFromDeck("interiorUmbral", Dialogues.interiorUmbral), 3.2, THEME.valHot, false)
+                local deck = secondRound and Dialogues.phase2Umbral or Dialogues.interiorUmbral
+                local key = secondRound and "phase2Umbral" or "interiorUmbral"
+                scene:speak("Val", scene:nextFromDeck(key, deck), 3.2, THEME.valHot, false)
+            elseif st == "segundo_despertar" and scene.speedQuality == "sweet" and math.random() < 0.05 then
+                scene:speak("Val", scene:nextFromDeck("phase2Interior", Dialogues.phase2Interior), 3.5, THEME.valHot, false)
             elseif st == "ritmo" and scene.speedQuality == "sweet" and math.random() < 0.05 then
                 scene:speak("Val", scene:nextFromDeck("interiorRitmo", Dialogues.interiorRitmo), 3.5, THEME.valHot, false)
             end
@@ -1934,42 +2594,22 @@ function SceneValeria:setupOpeningNarrative()
 end
 
 function SceneValeria:resolveEndingNarrative()
-    local cycles = self.entity:getVar("ciclosPico", 1)
+    local totalBeats = self.storyBeatsHeard + self.afterglowBeatsHeard
     local route = "romantica"
 
-    if cycles >= 2 then
-        route = "capitulo_extra"
+    if self.flags.recoveredFromConflict and self.tornCount == 0 then
+        route = "segunda_oportunidad"
     elseif self.tornCount > 0 or self.roughMoments > self.gentleMoments * 0.45 then
         route = "apasionada"
+    elseif totalBeats >= 9 and self.deepPrecisionTime >= 2.0 then
+        route = "noche_entera"
     else
         route = "romantica"
     end
 
     self.entity:setVar("ruta", route)
     self.endingUnlocked = route
-
-    if route == "romantica" then
-        self.subtitles:sayNow("Val", "Uff... dame un segundo para recuperar el aire. Ha sido mil veces mejor que cualquier novela que haya leído.", 5.2, {
-            accentColor = THEME.valAccent
-        })
-        self.subtitles:push("Val", "Me has cuidado un montón... quédate aquí acariciándome un rato. Y si te apetece un segundo capítulo, no te voy a decir que no.", 5.4, {
-            accentColor = THEME.valSoft
-        })
-    elseif route == "apasionada" then
-        self.subtitles:sayNow("Val", "Madre mía... me has hecho saltarme tres capítulos de golpe, pero joder, cómo me ha gustado.", 5.0, {
-            accentColor = THEME.valHot
-        })
-        self.subtitles:push("Val", "No sabía que me iba tanto ese punto tuyo tan impaciente... ven, respira conmigo un momento antes de la revancha.", 5.2, {
-            accentColor = THEME.valAccent
-        })
-    else
-        self.subtitles:sayNow("Val", "Dos veces en nuestra primera cita... oficialmente acabas de arruinar todos mis estándares literarios.", 5.2, {
-            accentColor = THEME.sweetColor
-        })
-        self.subtitles:push("Val", "Ya no me quedan fuerzas ni para hacerme la interesante. Quédate a dormir hoy, ¿vale?", 5.2, {
-            accentColor = THEME.valAccent
-        })
-    end
+    self:playThread(Dialogues.endings[route] or Dialogues.endings.romantica, true)
 end
 
 -- ============================================================================
@@ -2010,6 +2650,27 @@ function SceneValeria:resetScene(withClothes)
     self.bookTriviaIdx = 0
     self.coldGuardIdx = 0
     self.storyBeatsHeard = 0
+    self.afterglowChatIdx = 0
+    self.afterglowTeaseIdx = 0
+    self.hyperGuardIdx = 0
+    self.afterglowBeatsHeard = 0
+    self.afterglowMassageTime = 0
+    self.afterglowChatTimer = 0
+    self.afterglowTeaseTimer = 0
+    self.phase2DesireCount = 0
+    self.highTensionTimer = 0
+    self.earlyStripCount = 0
+    self.earlyIntimateCount = 0
+    self.hyperIgnoreCount = 0
+    self.roughWarnIdx = 0
+    self.conflictReason = "brusquedad"
+    self.conflictReturnState = "curiosidad"
+    self.conflictStrikes = 0
+    self.calmSpaceTimer = 0
+    self.calmApologySaid = false
+    self.conflictCount = 0
+    self.badTouchCooldown = 0
+    self.peakHoldTarget = 2.4
     self.deckIndices = {}
     self.chestChatTimer = 0
     self.exteriorBookTimer = 0
@@ -2028,6 +2689,8 @@ function SceneValeria:resetScene(withClothes)
     self.entity:setMeter("placer", 0)
     self.entity:setMeter("tension", 0)
     self.entity:setMeter("sincronia", 20)
+    self.entity:setMeter("sensibilidad", 0)
+    self.entity:setMeter("incomodidad", 0)
     self.entity:setVar("ciclosPico", 0)
     self.entity:setVar("ruta", "pendiente")
     self.entity:setState("curiosidad")
@@ -2124,6 +2787,7 @@ function SceneValeria:update(dt)
     self.tensionWarnCooldown = math.max(0, self.tensionWarnCooldown - clamped)
     self.clothHintCooldown = math.max(0, self.clothHintCooldown - clamped)
     self.idleWarnCooldown = math.max(0, self.idleWarnCooldown - clamped)
+    self.badTouchCooldown = math.max(0, self.badTouchCooldown - clamped)
 
     -- Actualizar lluvia ambiental de fondo
     for _, drop in ipairs(self.rainDrops) do
@@ -2147,16 +2811,40 @@ function SceneValeria:update(dt)
 
     if isConstrained and cInfo then
         if (cInfo.hitDepthStop or cInfo.hitSideWall ~= 0) and rawSpeed > 220 then
-            self.entity:addMeter("tension", 18 * clamped)
-            self.entity:addMeter("sincronia", -12 * clamped)
+            self.entity:addMeter("tension", 22 * clamped)
+            self.entity:addMeter("incomodidad", 12 * clamped)
+            self.entity:addMeter("sincronia", -14 * clamped)
+            self.conflictReason = "brusquedad"
+            if self.tensionWarnCooldown <= 0 then
+                self.tensionWarnCooldown = 3.6
+                self.entity:setFace("sorpresa", 0.9, 4)
+                self:speak("Val", Dialogues.badRoute.cavityHitHard, 3.6, THEME.warnColor, true)
+            end
         end
+    end
+
+    -- Acumular temporizador de tensión alta sostenida (si la mantienes alta, Val se cierra)
+    local stTrack = self.entity:getState()
+    if stTrack ~= "pico" and stTrack ~= "incomoda" and stTrack ~= "cita_rota" and stTrack ~= "epilogo" then
+        if self.entity:getMeter("tension") >= 68 then
+            self.highTensionTimer = self.highTensionTimer + clamped
+            self.entity:addMeter("incomodidad", 7.5 * clamped)
+            if self.highTensionTimer >= 1.4 and self.tensionWarnCooldown <= 0 then
+                self.tensionWarnCooldown = 3.2
+                self:speak("Val", Dialogues.badRoute.highTensionWarn, 3.6, THEME.warnColor, true)
+            end
+        else
+            self.highTensionTimer = math.max(0, self.highTensionTimer - clamped * 1.4)
+        end
+    else
+        self.highTensionTimer = 0
     end
 
     -- Detectar pausas prolongadas sin tocar (reacción contextual según el momento de la cita)
     local stNow = self.entity:getState()
     if self.hand:isInContact() then
         self.idleTime = 0
-        if (stNow == "ritmo" or stNow == "umbral") and self.speedQuality == "slow" and rawSpeed >= 12 then
+        if (stNow == "ritmo" or stNow == "segundo_despertar" or stNow == "umbral") and self.speedQuality == "slow" and rawSpeed >= 12 then
             self.slowHotTimer = self.slowHotTimer + clamped
             if self.slowHotTimer >= 3.4 and self.subtitles:getQueueLength() == 0 then
                 self.slowHotTimer = 0
@@ -2173,11 +2861,13 @@ function SceneValeria:update(dt)
                 self.idleWarnCooldown = 14.0
                 self.idleTime = 0
                 local idleMap = {
-                    curiosidad = Dialogues.micro.idleCuriosidad,
-                    confianza  = Dialogues.micro.idleConfianza,
-                    ritmo      = Dialogues.micro.idleRitmo,
-                    umbral     = Dialogues.micro.idleUmbral,
-                    epilogo    = Dialogues.micro.idleEpilogo
+                    curiosidad        = Dialogues.micro.idleCuriosidad,
+                    confianza         = Dialogues.micro.idleConfianza,
+                    ritmo             = Dialogues.micro.idleRitmo,
+                    reposo            = Dialogues.micro.idleReposo,
+                    segundo_despertar = Dialogues.micro.idleSegundoDespertar,
+                    umbral            = Dialogues.micro.idleUmbral,
+                    epilogo           = Dialogues.micro.idleEpilogo
                 }
                 local idleMsg = idleMap[stNow]
                 if idleMsg then
@@ -2187,14 +2877,21 @@ function SceneValeria:update(dt)
         end
     end
 
-    -- Detectar cuándo apartan la ropa interior por primera vez (reacción distinta si aún lleva la ropa de arriba)
+    -- Detectar cuándo apartan la ropa interior por primera vez (si lo haces de primeras en frío, se molesta)
     if self.startClothed and (not self.underwearCleared) and (not self:isCavityCovered()) then
         self.underwearCleared = true
-        self.entity:addMeter("confianza", 10)
-        self.entity:setFace("sorpresa", 0.9, 3)
-        if self.removedUpperCount == 0 then
+        local stU = self.entity:getState()
+        local confU = self.entity:getMeter("confianza")
+        self.entity:setFace("sorpresa", 1.1, 4)
+        if (stU == "curiosidad" and confU < 28 and self.storyBeatsHeard < 2) or stU == "incomoda" then
+            self.earlyStripCount = self.earlyStripCount + 1
+            self:registerMistreatment("ropa", 26, 22, 10)
+            self:speak("Val", Dialogues.badRoute.earlyStripUnderwear, 4.6, THEME.warnColor, true)
+        elseif self.removedUpperCount == 0 then
+            self.entity:addMeter("confianza", 8)
             self:speak("Val", Dialogues.micro.underwearBeforeTop, 4.4, THEME.valAccent, true)
         else
+            self.entity:addMeter("confianza", 10)
             self:speak("Val", Dialogues.micro.underwearCleared, 4.0, THEME.valAccent, true)
         end
     end
@@ -2325,13 +3022,19 @@ function SceneValeria:drawBackdrop()
         love.graphics.line(drop.x, drop.y, drop.x - drop.len * 0.16, drop.y + drop.len)
     end
 
-    -- Luz cálida de lámpara de lectura centrada detrás de Valeria
+    -- Luz de habitación: cálida cuando está a gusto; fría y apagada si está incómoda o la cita se rompió
+    local stBg = self.entity:getState()
     local pulse = 0.5 + 0.5 * math.sin(self.elapsedTime * 1.2)
-    local placerNorm = self.entity:getMeterNormalized("placer")
-    love.graphics.setColor(0.92, 0.54 + placerNorm * 0.12, 0.62, 0.08 + placerNorm * 0.08 + pulse * 0.02)
-    love.graphics.circle("fill", 640, 340, 340 + pulse * 18)
-    love.graphics.setColor(0.98, 0.78, 0.64, 0.05 + placerNorm * 0.05)
-    love.graphics.circle("fill", 640, 310, 210)
+    if stBg == "incomoda" or stBg == "cita_rota" then
+        love.graphics.setColor(0.38, 0.48, 0.68, stBg == "cita_rota" and 0.06 or 0.10)
+        love.graphics.circle("fill", 640, 340, 310)
+    else
+        local placerNorm = self.entity:getMeterNormalized("placer")
+        love.graphics.setColor(0.92, 0.54 + placerNorm * 0.12, 0.62, 0.08 + placerNorm * 0.08 + pulse * 0.02)
+        love.graphics.circle("fill", 640, 340, 340 + pulse * 18)
+        love.graphics.setColor(0.98, 0.78, 0.64, 0.05 + placerNorm * 0.05)
+        love.graphics.circle("fill", 640, 310, 210)
+    end
 end
 
 local function drawCleanBar(x, y, w, h, label, value, color, capValue)
@@ -2409,14 +3112,23 @@ function SceneValeria:drawRomanticHUD()
 
     -- Indicador de temperatura emocional / charla descubierta
     local warmthText, warmthCol = self:getWarmthLabel()
+    local totalBeatsHeard = self.storyBeatsHeard + self.afterglowBeatsHeard
+    local totalBeatsMax = #Dialogues.lifeChats + #Dialogues.bookTriviaCold + #Dialogues.afterglowChats + #Dialogues.afterglowTease
     love.graphics.setColor(warmthCol[1], warmthCol[2], warmthCol[3], 0.95)
     love.graphics.print(warmthText, px + 14, py + 31)
     love.graphics.setColor(0.82, 0.78, 0.88, 0.86)
-    love.graphics.printf(string.format("Charla/Libros: %d/%d", self.storyBeatsHeard, #Dialogues.lifeChats + #Dialogues.bookTriviaCold),
+    love.graphics.printf(string.format("Charla: %d/%d", totalBeatsHeard, totalBeatsMax),
         px + 14, py + 31, panelW - 28, "right")
 
     love.graphics.setFont(self.fontHud)
-    drawCleanBar(px + 14, py + 52, panelW - 28, 19, "Confianza", self.entity:getMeter("confianza"), { 0.78, 0.62, 0.94 })
+    local incVal = self.entity:getMeter("incomodidad")
+    if st == "incomoda" or st == "cita_rota" or incVal >= 22 then
+        drawCleanBar(px + 14, py + 52, panelW - 28, 19, "Incomodidad", incVal, { 0.96, 0.36, 0.38 })
+    elseif st == "reposo" then
+        drawCleanBar(px + 14, py + 52, panelW - 28, 19, "Sensibilidad", self.entity:getMeter("sensibilidad"), { 0.96, 0.78, 0.44 })
+    else
+        drawCleanBar(px + 14, py + 52, panelW - 28, 19, "Confianza", self.entity:getMeter("confianza"), { 0.78, 0.62, 0.94 })
+    end
     drawCleanBar(px + 14, py + 77, panelW - 28, 19, "Placer", self.entity:getMeter("placer"), { 0.96, 0.48, 0.64 }, cfg.pleasureCap)
     drawCleanBar(px + 14, py + 102, panelW - 28, 19, "Sincronía", self.entity:getMeter("sincronia"), { 0.42, 0.90, 0.76 })
     drawCleanBar(px + 14, py + 127, panelW - 28, 19, "Tensión", self.entity:getMeter("tension"), { 0.96, 0.52, 0.42 })
@@ -2444,6 +3156,12 @@ function SceneValeria:drawRomanticHUD()
     if st == "curiosidad" then
         love.graphics.setColor(0.82, 0.76, 0.90, 0.80)
         love.graphics.print("Consejo: acaricia arriba o por fuera para charlar", px + 14, py + 214)
+    elseif st == "reposo" then
+        love.graphics.setColor(0.96, 0.82, 0.62, 0.88)
+        love.graphics.print("Consejo: masajea despacio arriba mientras charláis", px + 14, py + 214)
+    elseif st == "incomoda" then
+        love.graphics.setColor(THEME.warnColor[1], THEME.warnColor[2], THEME.warnColor[3], 0.95)
+        love.graphics.print("Suelta Espacio o acaricia muy suave arriba para calmarla", px + 14, py + 214)
     end
 
     -- Nota tipo marcapáginas (deseo actual de Val o final desbloqueado)
@@ -2473,26 +3191,37 @@ function SceneValeria:drawRomanticHUD()
         love.graphics.rectangle("fill", bx + 14, barY, bw - 28, 5, 3, 3)
         love.graphics.setColor(THEME.goldColor[1], THEME.goldColor[2], THEME.goldColor[3], 0.92)
         love.graphics.rectangle("fill", bx + 14, barY, (bw - 28) * clamp(self.desireProgress / 100, 0, 1), 5, 3, 3)
-    elseif self.endingUnlocked and st == "epilogo" then
+    elseif self.endingUnlocked and (st == "epilogo" or st == "cita_rota") then
         local bx, by = px, py + panelH + 12
-        local bw, bh = panelW, 86
+        local bw, bh = panelW, 88
+        local isBad = (self.endingUnlocked == "cita_rota")
         local titles = {
-            romantica = "Final I · Mejor que cualquier novela",
-            apasionada = "Final II · Saltarse capítulos",
-            capitulo_extra = "Final III · Capítulo extra"
+            romantica           = "Final I · Dos capítulos y un te quiero",
+            apasionada          = "Final II · De novela tranquila a incendio",
+            noche_entera        = "Final III · La noche entera",
+            segunda_oportunidad = "Final IV · Segunda oportunidad",
+            cita_rota           = "Final V · Mejor lo dejamos aquí"
         }
+        local col = isBad and THEME.warnColor or THEME.sweetColor
         love.graphics.setColor(THEME.panelBg)
         love.graphics.rectangle("fill", bx, by, bw, bh, 12, 12)
-        love.graphics.setColor(THEME.sweetColor[1], THEME.sweetColor[2], THEME.sweetColor[3], 0.75)
+        love.graphics.setColor(col[1], col[2], col[3], 0.78)
         love.graphics.rectangle("line", bx, by, bw, bh, 12, 12)
 
         love.graphics.setFont(self.fontHud)
-        love.graphics.setColor(THEME.sweetColor[1], THEME.sweetColor[2], THEME.sweetColor[3], 0.98)
+        love.graphics.setColor(col[1], col[2], col[3], 0.98)
         love.graphics.print(titles[self.endingUnlocked] or "Final completado", bx + 14, by + 12)
 
         love.graphics.setFont(self.fontSmall)
         love.graphics.setColor(0.92, 0.88, 0.94, 0.92)
-        love.graphics.printf("Acaríciala tras el reposo para un 2.º capítulo, o pulsa [F5] reiniciar / [F6] alternar prendas.", bx + 14, by + 36, bw - 28, "left")
+        if isBad then
+            local reasonTxt = (self.conflictReason == "ropa" and "Motivo: quitar o rasgar la ropa sin cuidado.")
+                or (self.conflictReason == "limites" and "Motivo: ignorar sus límites cuando pidió calma.")
+                or "Motivo: demasiada brusquedad y tensión sostenida."
+            love.graphics.printf(reasonTxt .. " Pulsa [F5] para intentarlo escuchándola mejor.", bx + 14, by + 34, bw - 28, "left")
+        else
+            love.graphics.printf("Cita completa (2 picos). Puedes seguir acariciándola o pulsar [F5] reiniciar / [F6] sin ropa.", bx + 14, by + 36, bw - 28, "left")
+        end
     end
 
     -- Pie discreto de atajos

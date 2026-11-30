@@ -181,6 +181,10 @@ function Hand.new(opts)
         justPressedContact = false,
         justReleasedContact = false,
         contactTime = 0,
+        fullHandMinClosed = opts.fullHandMinClosed or #FINGER_ORDER,
+        fullHandGrabbing = false,
+        justStartedFullHandGrab = false,
+        justReleasedFullHandGrab = false,
         fingers = fingers,
         fingerOrder = FINGER_ORDER,
         fingerBindings = {},
@@ -464,10 +468,13 @@ function Hand:updateControls(dt)
     if clamped <= 0 then
         self.justPressedContact = false
         self.justReleasedContact = false
+        self.justStartedFullHandGrab = false
+        self.justReleasedFullHandGrab = false
         return
     end
 
     local prevContact = self.inContact
+    local prevFullHandGrab = self.fullHandGrabbing
     local z = self.zSpring:update(clamped)
     self.inContact = (z >= self.contactThreshold)
     self.justPressedContact = (not prevContact) and self.inContact
@@ -484,6 +491,11 @@ function Hand:updateControls(dt)
         f.extension = f.spring:update(clamped)
         f.active = (not f.held) and (f.extension >= 0.48)
     end
+
+    local nowFullHandGrab = self:isFullHandGrabbing(self.fullHandMinClosed)
+    self.fullHandGrabbing = nowFullHandGrab
+    self.justStartedFullHandGrab = (not prevFullHandGrab) and nowFullHandGrab
+    self.justReleasedFullHandGrab = prevFullHandGrab and (not nowFullHandGrab)
 end
 
 function Hand:updateKinematics(dt)
@@ -579,6 +591,33 @@ end
 
 function Hand:getClosedCount()
     return #self.fingerOrder - self:getExtendedCount()
+end
+
+function Hand:isFullHandClosed(minClosedFingers)
+    local req = minClosedFingers or self.fullHandMinClosed or #self.fingerOrder
+    return self:getClosedCount() >= req
+end
+
+function Hand:isFullHandGrabbing(minClosedFingers)
+    if (not self.inContact) or self.isConstrained then
+        return false
+    end
+    return self:isFullHandClosed(minClosedFingers)
+end
+
+function Hand:isMouseButtonHeld()
+    return self.mouseButtonHeld == true
+end
+
+function Hand:getPalmRadius()
+    return math.max(self.palmWidth or 52, self.palmHeight or 52) * 0.5
+end
+
+function Hand:getGrabPoint()
+    if self:getClosedCount() >= 3 then
+        return self.x, self.y
+    end
+    return self:getContactPoint()
 end
 
 function Hand:getActiveFingers()
@@ -689,11 +728,19 @@ function Hand:draw(debugMode)
     -- Active contact ring at effective contact point (debug only)
     if debugMode then
         if self.inContact then
-            love.graphics.setColor(0.32, 0.92, 0.72, 0.26)
-            love.graphics.circle("fill", cx, cy, 18)
-            love.graphics.setColor(0.32, 0.95, 0.75, 0.92)
-            love.graphics.setLineWidth(2)
-            love.graphics.circle("line", cx, cy, 18)
+            if self:isFullHandClosed() then
+                love.graphics.setColor(0.98, 0.78, 0.34, 0.24)
+                love.graphics.circle("fill", self.x, self.y, self:getPalmRadius())
+                love.graphics.setColor(1.0, 0.84, 0.42, 0.92)
+                love.graphics.setLineWidth(2)
+                love.graphics.circle("line", self.x, self.y, self:getPalmRadius())
+            else
+                love.graphics.setColor(0.32, 0.92, 0.72, 0.26)
+                love.graphics.circle("fill", cx, cy, 18)
+                love.graphics.setColor(0.32, 0.95, 0.75, 0.92)
+                love.graphics.setLineWidth(2)
+                love.graphics.circle("line", cx, cy, 18)
+            end
         else
             love.graphics.setColor(0.55, 0.75, 0.95, 0.30)
             love.graphics.setLineWidth(1.5)

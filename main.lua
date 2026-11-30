@@ -1,5 +1,7 @@
 local SceneValeria = require("src.scene_valeria")
+local SceneDemo = require("src.scene_demo")
 local KeybindSetup = require("src.motor.keybind_setup")
+local PauseMenu = require("src.motor.pause_menu")
 
 local VIRTUAL_W = 1280
 local VIRTUAL_H = 720
@@ -13,7 +15,9 @@ local viewport = {
 }
 
 local scene = nil
+local activeSceneMode = "valeria"
 local keybindSetup = nil
+local pauseMenu = nil
 
 local function updateViewport(winW, winH)
     local sx = winW / VIRTUAL_W
@@ -37,16 +41,44 @@ local function screenToVirtual(sx, sy)
     return vx, vy
 end
 
-function love.load()
+local function createScene(mode)
+    if mode == "demo" then
+        activeSceneMode = "demo"
+        scene = SceneDemo.new({
+            virtualW = VIRTUAL_W,
+            virtualH = VIRTUAL_H
+        })
+    else
+        activeSceneMode = "valeria"
+        scene = SceneValeria.new({
+            virtualW = VIRTUAL_W,
+            virtualH = VIRTUAL_H,
+            startClothed = true
+        })
+    end
+    if keybindSetup and keybindSetup:isCompleted() and keybindSetup:getBindings() and scene.applyKeybindings then
+        scene:applyKeybindings(keybindSetup:getBindings())
+    end
+end
+
+function love.load(args)
     math.randomseed(os.time())
     love.graphics.setDefaultFilter("linear", "linear")
     local w, h = love.graphics.getDimensions()
     updateViewport(w, h)
-    scene = SceneValeria.new({
-        virtualW = VIRTUAL_W,
-        virtualH = VIRTUAL_H,
-        startClothed = true
-    })
+
+    local startMode = "valeria"
+    if type(args) == "table" then
+        for _, a in ipairs(args) do
+            if a == "--demo" then
+                startMode = "demo"
+                break
+            end
+        end
+    end
+
+    createScene(startMode)
+
     keybindSetup = KeybindSetup.new({
         virtualW = VIRTUAL_W,
         virtualH = VIRTUAL_H,
@@ -55,13 +87,62 @@ function love.load()
         autoSave = true,
         startActive = true,
         onComplete = function(bindings)
-            if scene then
+            if scene and scene.applyKeybindings then
                 scene:applyKeybindings(bindings)
+            end
+            if pauseMenu then
+                pauseMenu:setFingerBindings(bindings)
+            end
+        end
+    })
+    pauseMenu = PauseMenu.new({
+        virtualW = VIRTUAL_W,
+        virtualH = VIRTUAL_H,
+        onResume = function()
+            if not (scene and scene.hand) then
+                return
+            end
+            local hand = scene.hand
+            if love.mouse and love.mouse.getPosition then
+                local mx, my = love.mouse.getPosition()
+                local vx, vy = screenToVirtual(mx, my)
+                hand:setPosition(vx, vy)
+            end
+            hand.prevX = hand.x
+            hand.prevY = hand.y
+            hand.vx = 0
+            hand.vy = 0
+            hand.speed = 0
+            hand.justPressedContact = false
+            hand.justReleasedContact = false
+            hand.justStartedFullHandGrab = false
+            hand.justReleasedFullHandGrab = false
+            hand.mouseButtonHeld = (love.mouse and love.mouse.isDown and love.mouse.isDown(1)) or false
+
+            local spaceDown = love.keyboard and love.keyboard.isDown and love.keyboard.isDown("space") or false
+            hand.spaceHeld = spaceDown
+            hand.zSpring:setTarget(spaceDown and 1 or 0)
+
+            for _, canonicalId in ipairs(hand.fingerOrder or {}) do
+                local f = hand.fingers[canonicalId]
+                local token = (hand.fingerBindings and hand.fingerBindings[canonicalId]) or canonicalId
+                if f then
+                    local down = pauseMenu:isTokenDown(token)
+                    f.held = down
+                    f.spring:setTarget(down and 0 or 1)
+                end
+            end
+
+            if scene.subtitles and scene.subtitles.releaseChoiceGrab then
+                scene.subtitles:releaseChoiceGrab()
             end
         end
     })
     if keybindSetup:isCompleted() and keybindSetup:getBindings() then
-        scene:applyKeybindings(keybindSetup:getBindings())
+        if scene and scene.applyKeybindings then
+            scene:applyKeybindings(keybindSetup:getBindings())
+        end
+        pauseMenu:setFingerBindings(keybindSetup:getBindings())
     end
 end
 
@@ -71,10 +152,14 @@ end
 
 function love.update(dt)
     local clampedDt = math.min(dt or 0, 0.05)
+    local setupActive = (keybindSetup and keybindSetup:isActive()) == true
     if keybindSetup then
         keybindSetup:update(clampedDt)
     end
-    if scene and (not keybindSetup or not keybindSetup:isActive()) then
+    if pauseMenu and not setupActive then
+        pauseMenu:update(clampedDt)
+    end
+    if scene and (not setupActive) and (not pauseMenu or not pauseMenu:isPaused()) then
         scene:update(clampedDt)
     end
 end
@@ -94,6 +179,10 @@ function love.draw()
 
     love.graphics.setShader()
     love.graphics.setStencilTest()
+    local setupActive = (keybindSetup and keybindSetup:isActive()) == true
+    if pauseMenu then
+        pauseMenu:draw(setupActive)
+    end
     if keybindSetup then
         keybindSetup:draw()
     end
@@ -110,10 +199,7 @@ function love.draw()
 end
 
 function love.keypressed(key)
-    if key == "escape" then
-        love.event.quit()
-        return
-    elseif key == "f11" then
+    if key == "f11" then
         love.window.setFullscreen(not love.window.getFullscreen(), "desktop")
         return
     elseif key == "f2" then
@@ -121,9 +207,17 @@ function love.keypressed(key)
             keybindSetup:open()
         end
         return
+    elseif key == "f3" then
+        if (not keybindSetup or not keybindSetup:isActive()) and (not pauseMenu or not pauseMenu:isPaused()) then
+            createScene((activeSceneMode == "demo") and "valeria" or "demo")
+        end
+        return
     end
     if keybindSetup and keybindSetup:isActive() then
         keybindSetup:keypressed(key)
+        return
+    end
+    if pauseMenu and pauseMenu:keypressed(key) then
         return
     end
     if scene then
@@ -136,14 +230,27 @@ function love.keyreleased(key)
         keybindSetup:keyreleased(key)
         return
     end
+    if pauseMenu and pauseMenu:keyreleased(key) then
+        return
+    end
     if scene then
         scene:keyreleased(key)
     end
 end
 
 function love.mousemoved(x, y, dx, dy)
-    if scene and (not keybindSetup or not keybindSetup:isActive()) then
-        local vx, vy = screenToVirtual(x, y)
+    local setupActive = (keybindSetup and keybindSetup:isActive()) == true
+    if setupActive then
+        return
+    end
+    local vx, vy = screenToVirtual(x, y)
+    if pauseMenu then
+        pauseMenu:mousemoved(vx, vy)
+        if pauseMenu:isPaused() then
+            return
+        end
+    end
+    if scene then
         local vdx = (dx or 0) / viewport.scale
         local vdy = (dy or 0) / viewport.scale
         scene:mousemoved(vx, vy, vdx, vdy)
@@ -156,6 +263,9 @@ function love.mousepressed(x, y, button)
         keybindSetup:mousepressed(vx, vy, button)
         return
     end
+    if pauseMenu and pauseMenu:mousepressed(vx, vy, button) then
+        return
+    end
     if scene then
         scene:mousepressed(vx, vy, button)
     end
@@ -165,6 +275,9 @@ function love.mousereleased(x, y, button)
     local vx, vy = screenToVirtual(x, y)
     if keybindSetup and keybindSetup:isActive() then
         keybindSetup:mousereleased(vx, vy, button)
+        return
+    end
+    if pauseMenu and pauseMenu:mousereleased(vx, vy, button) then
         return
     end
     if scene then

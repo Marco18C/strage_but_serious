@@ -913,6 +913,11 @@ hand:isFingerExtended("q")   -- alias de isFingerActive("q")
 hand:isFingerContracted("q") -- true si el dedo está contraído
 hand:getExtendedCount()      -- cantidad de dedos extendidos [0..5]
 hand:getClosedCount()        -- 5 - getExtendedCount()
+hand:isFullHandClosed(min)   -- true si hay al menos min (por defecto 5) dedos contraídos
+hand:isFullHandGrabbing(min) -- true si está en contacto (Z), sin restricción y con mano completa cerrada
+hand:getGrabPoint()          -- centro de palma con mano cerrada, o punto de contacto si está abierta
+hand:getPalmRadius()         -- radio de referencia de la palma para pruebas de agarre
+hand:isMouseButtonHeld()     -- true mientras el botón principal del ratón está presionado
 hand:getActiveFingers()      -- lista ordenada de dedos extendidos, ej. { "w", "e" }
 hand:setPalmTexture(key, opts, w, h)
 hand:setFingerTextures(fingerKey, extendedKey, contractedKey, opts)
@@ -983,6 +988,66 @@ interactions:register({
 - `subtitles:push(speaker, text, duration, { accentColor = ... })`: encola mensajes.
 - `subtitles:sayNow(...)`: interrumpe cola y muestra inmediatamente.
 - `subtitles:setFingerHintLabel(str)` / `notifyControlUsed("space" | "fingers" | "mouse")` / `notifyMouseMoved(dist)`.
+
+### 9.4 Elección múltiple física integrada en subtítulos ([src/motor/subtitles.lua](src/motor/subtitles.lua))
+
+El módulo `Subtitles` integra un sistema de elección múltiple con **etiquetas horizontales de papel físico en gravedad `0`** (implementadas con una cadena Verlet ligera propia, sin depender de `cloth.lua`), enganchadas mediante un **agujero circular perforado con *stencil*** a pasadores en el borde del cuadro de subtítulos y compartiendo exactamente su misma estética visual (fondo, borde, barra de acento y fuente).
+
+#### Apertura y *callbacks* (`subtitles:showChoices(options)`)
+
+```lua
+self.subtitles:showChoices({
+    speaker = "Núcleo",
+    prompt = "Calibración cinética: agarra una etiqueta con mano completa y tira para arrancarla.",
+    accentColor = { 0.44, 0.84, 1.0 },
+    timeout = 12.0,                    -- segundos; nil o <= 0 desactiva el temporizador automático
+    triggerTimeoutOnEmptyClick = true, -- si es true, un clic en el vacío dispara onTimeout("empty_click")
+    tearDistance = 90,                 -- tensión/estiramiento extra en px necesario para arrancar el agujero
+    minClosedFingers = 5,              -- dedos contraídos exigidos para considerar "mano completa"
+    anchorSide = "right",              -- "right" (etiquetas a la derecha) o "left" (a la izquierda)
+    choices = {
+        { id = "modo_suave",     label = "Perfil Suave (amortiguado)",   data = { presetIdx = 1 } },
+        { id = "pulso_cinetico", label = "Pulso Cinético (+35% carga)",  data = { presetIdx = 2 } },
+        { id = "estabilizar",    label = "Estabilizar Núcleo (-25%)",    data = { presetIdx = 3 } }
+    },
+    onSelect = function(choice, index)
+        -- Se dispara únicamente cuando el jugador arranca la etiqueta con la mano completa
+    end,
+    onTimeout = function(reason)
+        -- reason: "timeout" (tiempo agotado) o "empty_click" (clic en el vacío)
+    end
+})
+```
+
+| Opción de `showChoices` | Por defecto | Qué controla |
+| --- | --- | --- |
+| `choices` | `{}` *(obligatorio)* | Lista de opciones `{ id, label, data }` (o strings simples normalizados automáticamente). Cada `data.accentColor` opcional personaliza el acento de esa etiqueta. |
+| `speaker`, `prompt` / `text` | `"Decisión"` / texto actual | Encabezado y pregunta mostrados en el marco integrado mientras las etiquetas están activas. |
+| `onSelect(choice, index)` | `nil` | *Callback* ejecutado exclusivamente al romper el agujero de una etiqueta tras superar `tearDistance`. |
+| `timeout`, `onTimeout(reason)` | `0`, `nil` | Temporizador personalizable en segundos (con barra de progreso y contador) y *callback* al vencerse sin arrancar ninguna etiqueta. |
+| `triggerTimeoutOnEmptyClick` | `false` | Si es `true`, hacer clic fuera del recuadro y de las etiquetas mientras se espera dispara `onTimeout("empty_click")`. Un clic suelto sobre una etiqueta nunca la selecciona: solo la empuja levemente y resalta el aviso de mano completa. |
+| `tearDistance` | `90` | Umbral en píxeles de tracción más allá de la longitud en reposo del punto agarrado para romper el anclaje del agujero. |
+| `minClosedFingers` | `5` | Cantidad mínima de dedos contraídos junto con contacto Z (`Espacio`) requerida por `hand:isFullHandGrabbing(...)`. |
+| `anchorSide` | `"right"` | Lado del marco donde se enganchan las etiquetas (`"right"` o `"left"`). |
+| `tagWidth`, `tagHeight`, `tagSpacing` | auto `[228..340]`, `38`, `12` | Dimensiones y separación vertical de las etiquetas horizontales. |
+| `nodesPerTag`, `bendStiffness`, `returnStiffness`, `cantileverStiffness`, `damping` | `10`, `0.36`, `115`, `165`, `11.5` | Parámetros de la cadena Verlet en gravedad `0` (rigidez de flexión tipo cartulina, recuperación horizontal y amortiguación). |
+| `disintegrateDuration` | `0.85` | Duración en segundos de la animación de desvanecimiento y fragmentos de papel al arrancar o expirar el tiempo. |
+
+#### Comportamiento físico y métodos auxiliares
+
+- **Física sin gravedad y retorno horizontal:** al empujar una etiqueta con la mano abierta en contacto o soltarla tras doblarla sin alcanzar `tearDistance`, se curva como cartulina y vuelve suavemente a su postura horizontal sin caer.
+- **Arrancado y desintegración:** al tirar con mano completa más allá de `tearDistance`, el agujero se rompe, se invoca `onSelect(choice, index)` y tanto la etiqueta arrancada como el marco de elección y las demás etiquetas se deshacen en partículas de papel sin gravedad hasta desaparecer. Al dispararse `onTimeout()`, todo el conjunto también se desintegra limpiamente.
+- **Métodos de control y consulta:**
+  - `subtitles:update(dt, hand, virtualW, virtualH)`: actualiza física de etiquetas, temporizador, agarre con mano completa y partículas (si `hand` se omite, mantiene compatibilidad total con escenas que no usen elecciones).
+  - `subtitles:mousepressed(vx, vy, button)` / `subtitles:handleEmptyClick(vx, vy, button)`: gestiona clics sueltos sobre etiquetas (empuje sin selección) y clics en vacío para `triggerTimeoutOnEmptyClick`.
+  - `subtitles:hasActiveChoices()`, `subtitles:isChoiceVisible()`, `subtitles:isChoiceGrabbed()`, `subtitles:releaseChoiceGrab()`, `subtitles:getChoiceState()`, `subtitles:cancelChoices(disintegrate)` y `subtitles:clearChoices(immediate)`.
+
+#### Integración recomendada en una escena (y prueba en `SceneDemo`)
+
+1. **En `Scene:mousepressed(vx, vy, button)`:** entrega primero el evento a `self.hand:mousepressed(...)`; solo si el botón no está enlazado a un dedo, reenvíalo a `self.subtitles:mousepressed(vx, vy, button)`.
+2. **En `Scene:update(dt)`:** tras `hand:updateKinematics(clamped)`, llama a `self.subtitles:update(clamped, self.hand, self.virtualW, self.virtualH)`. Mientras `self.subtitles:isChoiceGrabbed()` sea `true`, omite restricciones/interacciones de fondo (`sceneHand = nil` para `Cloth` e `Interactions`) para que las etiquetas tengan prioridad táctil.
+3. **En `Scene:draw()`:** cuando `self.subtitles:isChoiceVisible()` sea `true` y no haya una tapa de cavidad activa encima de la mano, dibuja `self.subtitles:draw(self.virtualW, self.virtualH, self.debugMode)` **antes** de `self.hand:draw(self.debugMode)` para que la mano cerrada aparezca visualmente sobre la etiqueta que está sujetando.
+4. **Demo integrada:** en [src/scene_demo.lua](src/scene_demo.lua) (accesible ejecutando LÖVE con `--demo` o alternando escenas con `F3` en [main.lua](main.lua)), pulsa `[M]` para abrir la pregunta de prueba con 3 etiquetas horizontales arrancables y `[N]` para rotar el temporizador y la opción de clic en vacío; tanto el estado activo como los resultados de `onSelect` y `onTimeout` se muestran en el HUD.
 
 ---
 
