@@ -143,9 +143,9 @@ local MenuSetup = {
         chalkboard = {
             textureKey = "selector_chalkboard",
             paths = {
-                "assets/scenes/chalkboard.png",
-                "assets/scenes/pizarra.png",
-                "assets/sprites/selector_chalkboard.png"
+                "assets/menu/chalkboard.png",
+                "assets/menu/pizarra.png",
+                "assets/menu/selector_chalkboard.png"
             },
             tileWidth = 512,
             tileHeight = 512,
@@ -235,7 +235,11 @@ local MenuSetup = {
         returnToSelectorFadeIn = 0.9,
         holdBlackDuration = 0.06,
         color = { 0, 0, 0 },
-        showSceneLabel = true
+        loadingImagePaths = {
+            "assets/menu/loading_fade.png",
+            "assets/sprites/loading_fade.png"
+        },
+        showSceneLabel = false
     }
 }
 

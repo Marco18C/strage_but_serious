@@ -292,6 +292,7 @@ function SceneValeria.new(opts)
         -- Seguimiento de elecciones interactivas (etiquetas arrancables)
         openingMood = "libros", -- "libros" | "frio" | "atrevido"
         edgingBonus = false,
+        armsRaised = false,
         pendingChoice = nil,
         pendingChoiceTimer = 0,
         deckIndices = {},
@@ -883,7 +884,19 @@ function SceneValeria:setupBodyAndLimbs()
         maxBounceOffset = 22,
         deformEnabled = true,
         deformAmplitude = 1.0,
-        bulgeAmplitude = 1.0
+        bulgeAmplitude = 1.0,
+        nodes = {
+            { id = "neck",       offsetX = 0,    offsetY = -108, radius = 22, snagFriction = 0.20, pinCloth = false, side = "center", soft = false },
+            { id = "shoulder_r", offsetX = 96,   offsetY = -70,  radius = 28, snagFriction = 0.85, pinCloth = true,  side = "a",      soft = true },
+            { id = "chest_r",    offsetX = 78,   offsetY = -12,  radius = 32, snagFriction = 0.45, pinCloth = false, side = "a",      soft = true },
+            { id = "waist_r",    offsetX = 64,   offsetY = 38,   radius = 28, snagFriction = 0.35, pinCloth = false, side = "a",      soft = true },
+            { id = "hip_r",      offsetX = 70,   offsetY = 82,   radius = 36, snagFriction = 0.78, pinCloth = true,  side = "a",      soft = true },
+            { id = "pelvis",     offsetX = 0,    offsetY = 134,  radius = 34, snagFriction = 0.50, pinCloth = false, side = "center", soft = false },
+            { id = "hip_l",      offsetX = -70,  offsetY = 82,   radius = 36, snagFriction = 0.78, pinCloth = true,  side = "b",      soft = true },
+            { id = "waist_l",    offsetX = -64,  offsetY = 38,   radius = 28, snagFriction = 0.35, pinCloth = false, side = "b",      soft = true },
+            { id = "chest_l",    offsetX = -70,  offsetY = -12,  radius = 32, snagFriction = 0.45, pinCloth = false, side = "b",      soft = true },
+            { id = "shoulder_l", offsetX = -96,  offsetY = -70,  radius = 28, snagFriction = 0.85, pinCloth = true,  side = "b",      soft = true }
+        },
     })
     self.entity:setBodyMesh(bm)
     Assets.preload({
@@ -898,7 +911,7 @@ function SceneValeria:setupBodyAndLimbs()
         label = "Pierna Izquierda",
         zIndex = 12,
         anchorNodeId = "hip_l",
-        anchorOffsetX = 75,
+        anchorOffsetX = 47,
         anchorOffsetY = 40,
         followFactor = 1.0,
         multiTextureEnabled = true,
@@ -971,7 +984,7 @@ function SceneValeria:setupBodyAndLimbs()
         label = "Pierna Derecha",
         zIndex = 12,
         anchorNodeId = "hip_r",
-        anchorOffsetX = -75,
+        anchorOffsetX = -47,
         anchorOffsetY = 40,
         followFactor = 1.0,
         multiTextureEnabled = true,
@@ -1580,6 +1593,31 @@ function SceneValeria:applyPhasePhysics(phaseName, instant)
         self.parts.capsula:setSoftness(cav.softness, "interior")
         self.parts.capsula:setBorderClosedTextureEnabled(cav.closed, "exterior")
     end
+
+    if phaseName == "incomoda" or phaseName == "cita_rota" or phaseName == "reposo" or phaseName == "epilogo" then
+        self:setArmsRaised(false)
+    end
+end
+
+function SceneValeria:setArmsRaised(raised)
+    local wantRaised = (raised == true)
+    self.armsRaised = wantRaised
+    if not (self.arm_izq and self.arm_der) then
+        return
+    end
+    if wantRaised then
+        -- Extiende ambos brazos suavemente hacia arriba (-Y) para facilitar quitar la ropa superior
+        self.arm_izq:setTargetAngle(1, math.pi * 1.58)
+        self.arm_izq:setTargetAngle(2, math.pi * 1.94)
+        self.arm_der:setTargetAngle(1, math.pi * -0.58)
+        self.arm_der:setTargetAngle(2, math.pi * -1.94)
+    else
+        -- Regresa ambos brazos a su postura natural de reposo
+        self.arm_izq:setTargetAngle(1, math.pi * 1.8)
+        self.arm_izq:setTargetAngle(2, math.pi * 1.5)
+        self.arm_der:setTargetAngle(1, math.pi * -0.8)
+        self.arm_der:setTargetAngle(2, math.pi * -1.5)
+    end
 end
 
 function SceneValeria:isChestCovered()
@@ -1768,6 +1806,9 @@ function SceneValeria:triggerChoice(choiceKey)
                     scene.flags.clothPermission = true
                     scene.entity:addMeter("confianza", 14)
                     scene.entity:addMeter("placer", 6)
+                    if scene:isChestCovered() then
+                        scene:setArmsRaised(true)
+                    end
                 elseif choice.id == "atrevido" then
                     scene.entity:addMeter("confianza", 12)
                     scene.entity:addMeter("placer", 12)
@@ -1796,6 +1837,9 @@ function SceneValeria:triggerChoice(choiceKey)
                 if choice.id == "despacio" then
                     scene.flags.clothPermission = true
                     scene.entity:addMeter("confianza", 12)
+                    if scene:isChestCovered() then
+                        scene:setArmsRaised(true)
+                    end
                 elseif choice.id == "puesta" then
                     scene.flags.preferOverCloth = true
                     scene.entity:addMeter("confianza", 8)
@@ -1804,6 +1848,9 @@ function SceneValeria:triggerChoice(choiceKey)
                     scene.flags.clothPermission = true
                     scene.entity:addMeter("confianza", 10)
                     scene.entity:addMeter("placer", 6)
+                    if scene:isChestCovered() then
+                        scene:setArmsRaised(true)
+                    end
                 end
                 scene:playThread(cfg.replies[choice.id], true)
                 scene.lastInteractionText = "Elección ropa: " .. choice.label
@@ -2913,6 +2960,7 @@ function SceneValeria:resetScene(withClothes)
     self.badTouchCooldown = 0
     self.openingMood = "libros"
     self.edgingBonus = false
+    self:setArmsRaised(false)
     self.pendingChoice = nil
     self.pendingChoiceTimer = 0
     self.peakHoldTarget = 2.4
@@ -3127,6 +3175,11 @@ function SceneValeria:update(dt)
                 end
             end
         end
+    end
+
+    -- Bajar los brazos suavemente en cuanto la parte superior ya quede descubierta
+    if self.armsRaised and (not self:isChestCovered()) then
+        self:setArmsRaised(false)
     end
 
     -- Detectar cuándo apartan la ropa interior por primera vez (si lo haces de primeras en frío, se molesta)

@@ -25,7 +25,7 @@ return {
         " . . N N N . . ",
         " . . N N N . . ",
         " . . N N N . . ",
-        " . . P P P . . ",
+        " . . X A X . . ",
     },
 
     -- Dimensiones base antes de ajustar al BodyMesh (ajustadas para mantener proporciones)
@@ -69,7 +69,7 @@ return {
     enableShear = true,
     breakable = true,
     tearThreshold = 1.75,
-    resistance = 160,
+    resistance = 1600,
     resistanceWearRate = 45,
     resistanceRecoveryRate = 6,
     maxStretchRatio = 200000.72,

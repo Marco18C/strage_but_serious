@@ -28,12 +28,14 @@ return {
         " X N N N N N N X ",
         " X N N N N N N X ",
         " X N N N N N N X ",
+        " . X N N N N X . ",
+        " . N N N N N N . ",
         " . N N N N N N . ",
     },
 
     -- Dimensiones base antes de ajustar al BodyMesh (ajustadas para mantener proporciones)
-    width = 160,
-    height = 140,
+    width = 155,
+    height = 150,
 
     -- Ajustes finos por nodo "(col,row)" en coordenadas base locales:
     -- Mitad izquierda (col 1) en espejo exacto respecto a la mitad derecha (col 8).
@@ -41,6 +43,7 @@ return {
         ["1,1"] = { 20, 0 }, ["2,1"] = { 20, 0 }, ["1,2"] = { 10, 0 }, ["2,2"] = { 10, 0 }, ["1,3"] = { 5, 0 },
         ["8,1"] = { -20, 0 }, ["7,1"] = { -20, 0 }, ["8,2"] = { -10, 0 }, ["7,2"] = { -10, 0 }, ["8,3"] = { -5, 0 },
         ["8,5"] = { -5, 0 }, ["1,5"] = { 5, 0 }, ["3,3"] = { -10, 0 }, ["6,3"] = { 10, 0 },
+        ["1,8"] = { 5, 0 }, ["8,8"] = { -5, 0 },
     },
 
     -- Anclajes iniciales sobre el BodyMesh:
@@ -63,13 +66,13 @@ return {
 
     -- Dinamica de tejido ligero con resistencia media-baja
     damping = 70.95,
-    stiffness = 10.88,
-    elasticity = 0.82,
+    stiffness = 0.88,
+    elasticity = 0.01,
     iterations = 6,
     enableShear = true,
     breakable = true,
     tearThreshold = 1.60,
-    resistance = 70,
+    resistance = 1800,
     resistanceWearRate = 58,
     resistanceRecoveryRate = 2,
     maxStretchRatio = 20.72,

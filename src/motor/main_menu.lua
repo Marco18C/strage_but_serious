@@ -304,7 +304,7 @@ function MainMenu:buildPlayTag()
         pinFillColor = cols.pinFill or { 0.08, 0.11, 0.16, 0.96 },
         pinBorderColor = cols.pinBorder or { 0.42, 0.80, 1.0, 0.94 },
         texture = self.playTexture,
-        renderSurfaceFn = function(w, h)
+        renderSurfaceFn = (not self.playTexture) and function(w, h)
             local cx = w * 0.5
             local cy = h * 0.5 + (tri.offsetY or 16)
             local sz = tri.size or 28
@@ -336,7 +336,7 @@ function MainMenu:buildPlayTag()
             love.graphics.setFont(fontLabel)
             love.graphics.setColor(labelCol[1], labelCol[2], labelCol[3], labelCol[4] or 0.92)
             love.graphics.printf("JUGAR", 6, cy + sz * 1.32, w - 12, "center")
-        end
+        end or nil
     })
 
     self.playTriggered = false

@@ -27,7 +27,7 @@ local sceneSelector = nil
 local keybindSetup = nil
 local pauseMenu = nil
 local currentBindings = nil
-local transitionFont = nil
+local loadingFadeImage = nil
 
 local transition = {
     phase = "idle", -- "idle" | "fade_out" | "hold" | "fade_in"
@@ -36,7 +36,7 @@ local transition = {
     fadeOutDuration = 1.0,
     fadeInDuration = 1.0,
     holdDuration = 0.06,
-    showLabel = false,
+    useLoadingImage = false,
     targetEntry = nil,
     onMidpoint = nil,
     errorMessage = nil
@@ -195,19 +195,36 @@ local function loadSceneEntry(entry)
     return true, nil
 end
 
+local function loadTransitionImage()
+    local tCfg = MenuSetup.transition or {}
+    local paths = tCfg.loadingImagePaths or { "assets/menu/loading_fade.png" }
+    for _, path in ipairs(paths) do
+        if type(path) == "string" and love.filesystem.getInfo(path, "file") ~= nil then
+            local ok, img = pcall(love.graphics.newImage, path)
+            if ok and img then
+                return img
+            end
+        end
+    end
+    return nil
+end
+
 local function beginFadeTransition(opts)
     if transition.phase ~= "idle" then
         return false
     end
     opts = opts or {}
     local tCfg = MenuSetup.transition or {}
+    if opts.useLoadingImage and (not loadingFadeImage) then
+        loadingFadeImage = loadTransitionImage()
+    end
     transition.phase = "fade_out"
     transition.elapsed = 0
     transition.alpha = 0
     transition.fadeOutDuration = math.max(0.05, opts.fadeOutDuration or tCfg.fadeOutDuration or 1.0)
     transition.fadeInDuration = math.max(0.05, opts.fadeInDuration or tCfg.fadeInDuration or 1.0)
     transition.holdDuration = math.max(0, (opts.holdDuration ~= nil) and opts.holdDuration or (tCfg.holdBlackDuration or 0.06))
-    transition.showLabel = (opts.showLabel == true)
+    transition.useLoadingImage = (opts.useLoadingImage == true)
     transition.targetEntry = opts.targetEntry
     transition.onMidpoint = opts.onMidpoint
     transition.errorMessage = nil
@@ -220,7 +237,7 @@ local function beginMenuToSelectorTransition()
         fadeOutDuration = tCfg.menuToSelectorFadeOut or 0.75,
         fadeInDuration = tCfg.menuToSelectorFadeIn or 0.75,
         holdDuration = tCfg.holdBlackDuration or 0.06,
-        showLabel = false,
+        useLoadingImage = false,
         onMidpoint = function()
             openSceneSelector()
         end
@@ -233,7 +250,7 @@ local function beginSceneTransition(entry)
         fadeOutDuration = tCfg.fadeOutDuration or 3.0,
         fadeInDuration = tCfg.fadeInDuration or 1.5,
         holdDuration = tCfg.holdBlackDuration or 0.06,
-        showLabel = (tCfg.showSceneLabel == true),
+        useLoadingImage = true,
         targetEntry = entry,
         onMidpoint = function()
             local ok, err = loadSceneEntry(entry)
@@ -256,7 +273,7 @@ returnToSceneSelectorWithFade = function(opts)
         fadeOutDuration = opts.fadeOutDuration or tCfg.returnToSelectorFadeOut or 1.4,
         fadeInDuration = opts.fadeInDuration or tCfg.returnToSelectorFadeIn or 0.9,
         holdDuration = (opts.holdDuration ~= nil) and opts.holdDuration or (tCfg.holdBlackDuration or 0.06),
-        showLabel = false,
+        useLoadingImage = false,
         onMidpoint = function()
             openSceneSelector()
         end
@@ -303,7 +320,7 @@ local function updateTransition(dt)
             transition.elapsed = 0
             transition.targetEntry = nil
             transition.onMidpoint = nil
-            transition.showLabel = false
+            transition.useLoadingImage = false
         end
     end
 end
@@ -314,7 +331,7 @@ function love.load(args)
     local w, h = love.graphics.getDimensions()
     updateViewport(w, h)
 
-    transitionFont = love.graphics.newFont(18)
+    loadingFadeImage = loadTransitionImage()
     menuHand = Hand.new({ x = VIRTUAL_W * 0.5, y = VIRTUAL_H * 0.5 })
 
     SceneNavigator.registerReturnToSelector(returnToSceneSelectorWithFade)
@@ -471,16 +488,16 @@ function love.draw()
     end
 
     if transition.alpha > 0.002 then
-        local tCfg = MenuSetup.transition or {}
-        local col = tCfg.color or { 0, 0, 0 }
-        love.graphics.setColor(col[1], col[2], col[3], clamp(transition.alpha, 0, 1))
-        love.graphics.rectangle("fill", 0, 0, VIRTUAL_W, VIRTUAL_H)
-
-        if transition.showLabel and transition.targetEntry and transition.alpha > 0.55 then
-            local labelAlpha = clamp((transition.alpha - 0.55) / 0.45, 0, 1)
-            love.graphics.setFont(transitionFont)
-            love.graphics.setColor(0.98, 0.84, 0.38, labelAlpha * 0.92)
-            love.graphics.printf("Cargando: " .. tostring(transition.targetEntry.displayName), 0, VIRTUAL_H * 0.5 - 12, VIRTUAL_W, "center")
+        local a = clamp(transition.alpha, 0, 1)
+        if transition.useLoadingImage and loadingFadeImage then
+            local iw, ih = loadingFadeImage:getDimensions()
+            love.graphics.setColor(1, 1, 1, a)
+            love.graphics.draw(loadingFadeImage, 0, 0, 0, VIRTUAL_W / math.max(1, iw), VIRTUAL_H / math.max(1, ih))
+        else
+            local tCfg = MenuSetup.transition or {}
+            local col = tCfg.color or { 0, 0, 0 }
+            love.graphics.setColor(col[1], col[2], col[3], a)
+            love.graphics.rectangle("fill", 0, 0, VIRTUAL_W, VIRTUAL_H)
         end
     end
 

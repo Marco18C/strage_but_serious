@@ -69,7 +69,7 @@ return {
     enableShear = true,
     breakable = true,
     tearThreshold = 1.65,
-    resistance = 100,
+    resistance = 1600,
     resistanceWearRate = 55,
     resistanceRecoveryRate = 4,
     maxStretchRatio = 20.72,
