@@ -675,3 +675,10 @@ function love.mousereleased(x, y, button)
         end
     end
 end
+
+function love.quit()
+    if mainMenu and mainMenu.releaseResources then
+        mainMenu:releaseResources()
+    end
+    return false
+end
