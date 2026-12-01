@@ -5,6 +5,7 @@ local PauseMenu = require("src.motor.pause_menu")
 local MainMenu = require("src.motor.main_menu")
 local SceneSelector = require("src.motor.scene_selector")
 local SceneNavigator = require("src.motor.scene_navigator")
+local Cinematic = require("src.motor.cinematic")
 local SceneDemo = require("src.scene_demo")
 
 local VIRTUAL_W = MenuSetup.virtualW or 1280
@@ -28,6 +29,7 @@ local keybindSetup = nil
 local pauseMenu = nil
 local currentBindings = nil
 local loadingFadeImage = nil
+local activeCinematic = nil
 
 local transition = {
     phase = "idle", -- "idle" | "fade_out" | "hold" | "fade_in"
@@ -128,7 +130,68 @@ local function applyBindingsToTargets(bindings)
     end
 end
 
+local function stopActiveCinematic()
+    if activeCinematic then
+        activeCinematic:stop()
+        activeCinematic = nil
+    end
+    if scene then
+        scene.cinematicActive = false
+    end
+end
+
+local function playGlobalCinematic(nameOrDef, opts)
+    stopActiveCinematic()
+    opts = opts or {}
+    local userOnComplete = opts.onComplete
+    local wrappedOpts = {}
+    for k, v in pairs(opts) do
+        wrappedOpts[k] = v
+    end
+    wrappedOpts.virtualW = wrappedOpts.virtualW or VIRTUAL_W
+    wrappedOpts.virtualH = wrappedOpts.virtualH or VIRTUAL_H
+    wrappedOpts.onComplete = function(reason, cinInst)
+        if activeCinematic == cinInst then
+            activeCinematic = nil
+        end
+        if scene then
+            scene.cinematicActive = false
+            if scene.hand then
+                syncHandFromHardware(scene.hand)
+            end
+        end
+        if type(userOnComplete) == "function" then
+            userOnComplete(reason, cinInst)
+        end
+    end
+
+    local cin, err
+    if type(nameOrDef) == "string" then
+        cin, err = Cinematic.load(nameOrDef, wrappedOpts)
+    elseif type(nameOrDef) == "table" then
+        cin = Cinematic.new(nameOrDef, wrappedOpts)
+    else
+        err = "Definición de cinemática inválida"
+    end
+
+    if not cin then
+        print("[Cinematic] " .. tostring(err))
+        if type(userOnComplete) == "function" then
+            userOnComplete("error", nil)
+        end
+        return nil, err
+    end
+
+    activeCinematic = cin
+    if scene and cin.hideHand ~= false then
+        scene.cinematicActive = true
+    end
+    cin:play()
+    return cin, nil
+end
+
 local function openMainMenu()
+    stopActiveCinematic()
     appState = "main_menu"
     scene = nil
     if mainMenu then
@@ -138,6 +201,7 @@ local function openMainMenu()
 end
 
 local function openSceneSelector()
+    stopActiveCinematic()
     appState = "scene_selector"
     scene = nil
     if sceneSelector then
@@ -149,6 +213,7 @@ end
 local returnToSceneSelectorWithFade
 
 local function loadSceneEntry(entry)
+    stopActiveCinematic()
     if not (entry and entry.path) then
         return false, "Entrada de escena inválida"
     end
@@ -328,6 +393,9 @@ end
 function love.load(args)
     math.randomseed(os.time())
     love.graphics.setDefaultFilter("linear", "linear")
+    if love.mouse and love.mouse.setVisible then
+        love.mouse.setVisible(false)
+    end
     local w, h = love.graphics.getDimensions()
     updateViewport(w, h)
 
@@ -337,6 +405,9 @@ function love.load(args)
     SceneNavigator.registerReturnToSelector(returnToSceneSelectorWithFade)
     SceneNavigator.registerIsTransitioning(function()
         return transition.phase ~= "idle"
+    end)
+    Cinematic.registerGlobalRunner(playGlobalCinematic, function()
+        return activeCinematic ~= nil and activeCinematic:isActive()
     end)
 
     mainMenu = MainMenu.new({
@@ -449,11 +520,18 @@ function love.update(dt)
             sceneSelector:update(clampedDt, menuHand, transBlocked)
         end
     elseif appState == "scene" then
-        if pauseMenu and transition.phase == "idle" then
-            pauseMenu:update(clampedDt)
-        end
-        if scene and (not pauseMenu or not pauseMenu:isPaused()) then
-            scene:update(clampedDt)
+        local cineActive = (activeCinematic ~= nil and activeCinematic:isActive())
+        if cineActive then
+            if transition.phase == "idle" then
+                activeCinematic:update(clampedDt)
+            end
+        else
+            if pauseMenu and transition.phase == "idle" then
+                pauseMenu:update(clampedDt)
+            end
+            if scene and (not pauseMenu or not pauseMenu:isPaused()) then
+                scene:update(clampedDt)
+            end
         end
     end
 end
@@ -476,14 +554,21 @@ function love.draw()
             sceneSelector:draw(menuHand, debugMode)
         end
     elseif appState == "scene" and scene then
-        scene:draw()
+        local cineActive = (activeCinematic ~= nil and activeCinematic:isActive())
+        if (not cineActive) or (activeCinematic.drawUnderlayScene ~= false) then
+            scene:draw()
+        end
+        if cineActive then
+            activeCinematic:draw(VIRTUAL_W, VIRTUAL_H, debugMode)
+        end
     end
 
     love.graphics.setShader()
     love.graphics.setStencilTest()
 
     local setupActive = (keybindSetup and keybindSetup:isActive()) == true
-    if appState == "scene" and pauseMenu and transition.phase == "idle" then
+    local cineBlockingPause = (activeCinematic ~= nil and activeCinematic:isActive())
+    if appState == "scene" and pauseMenu and transition.phase == "idle" and (not cineBlockingPause) then
         pauseMenu:draw(setupActive)
     end
 
@@ -557,6 +642,21 @@ function love.keypressed(key)
         end
         return
     elseif appState == "scene" then
+        if activeCinematic and activeCinematic:isActive() then
+            if key == "f1" then
+                debugMode = not debugMode
+                if scene then
+                    scene.debugMode = debugMode
+                end
+                return
+            elseif key == "f3" and transition.phase == "idle" then
+                stopActiveCinematic()
+                returnToSceneSelectorWithFade()
+                return
+            end
+            activeCinematic:keypressed(key)
+            return
+        end
         if key == "f3" and (not pauseMenu or not pauseMenu:isPaused()) and transition.phase == "idle" then
             returnToSceneSelectorWithFade()
             return
@@ -582,6 +682,9 @@ function love.keyreleased(key)
         end
         return
     elseif appState == "scene" then
+        if activeCinematic and activeCinematic:isActive() then
+            return
+        end
         if pauseMenu and pauseMenu:keyreleased(key) then
             return
         end
@@ -604,6 +707,9 @@ function love.mousemoved(x, y, dx, dy)
         end
         return
     elseif appState == "scene" then
+        if activeCinematic and activeCinematic:isActive() then
+            return
+        end
         if pauseMenu then
             pauseMenu:mousemoved(vx, vy)
             if pauseMenu:isPaused() then
@@ -645,6 +751,9 @@ function love.mousepressed(x, y, button)
         end
         return
     elseif appState == "scene" then
+        if activeCinematic and activeCinematic:isActive() then
+            return
+        end
         if pauseMenu and pauseMenu:mousepressed(vx, vy, button) then
             return
         end
@@ -667,6 +776,9 @@ function love.mousereleased(x, y, button)
         end
         return
     elseif appState == "scene" then
+        if activeCinematic and activeCinematic:isActive() then
+            return
+        end
         if pauseMenu and pauseMenu:mousereleased(vx, vy, button) then
             return
         end

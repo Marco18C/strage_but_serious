@@ -1057,6 +1057,13 @@ self.subtitles:showChoices({
 - **Etiquetas físicas (`src/motor/paper_tag.lua`):** cadenas Verlet verticales ligeras (sin usar `cloth.lua`) con agujero recortado vía *stencil*, empuje táctil pasivo, agarre exclusivo con mano completa cerrada (`Espacio` + 5 dedos) y desintegración con partículas al superar `tearDistance`.
 - **Escaneo y renderizado de escenas (`assets/scenes/`):** `SceneSelector` carga únicamente archivos que cumplan `^scene_(.+)%.lua$` (ignorando archivos auxiliares como `notas.lua`), ajusta dinámicamente la longitud de cada etiqueta al nombre de la escena en vertical con letras doradas, recorta texturas opcionales mediante `Quad` y permite navegar libremente sobre la pizarra infinita manteniendo **3 dedos** presionados.
 
+### 9.6 Sistema de cinemáticas ([src/motor/cinematic.lua](src/motor/cinematic.lua), `assets/cinematics/`)
+
+- **Definiciones independientes por archivo:** cada cinemática vive en su propio módulo dentro de `assets/cinematics/<nombre>.lua` y puede cargarse desde cualquier escena mediante `Cinematic.load("<nombre>", opts)` o ejecutarse a través del corredor global integrado en [main.lua](main.lua) con `Cinematic.playGlobal("<nombre>", { ctx = ..., onComplete = ... })`.
+- **Actores, keyframes y easings:** soporta múltiples actores ordenados por `zIndex` (`"sprite"`, `"rect"`, `"text"`), con animación por pista independiente de `x`, `y`, `rotation`, `scaleX`, `scaleY`, `ox`, `oy`, `alpha`, `color = {r, g, b}` y cambios de `texture`, `quad` (objeto `Quad` o tabla `{x, y, w, h}`), `flipX`, `flipY` (con `crossfade` opcional). Incluye `linear`, `inQuad`, `outQuad`, `inOutQuad`, `outBack` y `outBounce`.
+- **Línea de tiempo, eventos y bloqueo de gameplay:** expone `play`, `pause`, `resume`, `stop`, `restart`, `skip`, `seek`, `isPlaying`, `isFinished`, `getTime`, `getDuration` y `getProgress`, junto con eventos programados en `t` (`subtitle`, `sound` con sintetizador de sonidos *placeholder* procedurales, `fade`, `entity_state`, `entity_face`, `entity_impulse` y `callback`). Mientras está activa, bloquea el guante y la pausa, y al terminar/saltar (`Enter`/`Esc`/`Tab`) ejecuta `onComplete` devolviendo el control sincronizado.
+- **Ejemplo y modo debug:** [assets/cinematics/apertura_demo.lua](assets/cinematics/apertura_demo.lua) se reproduce al entrar a [src/scene_demo.lua](src/scene_demo.lua) (y puede repetirse con `[V]`); pulsar `F1` durante la cinemática muestra el panel de depuración con `t`, progreso, eventos y pistas de *keyframes*.
+
 ---
 
 ## 10. Orden obligatorio del bucle `update(dt)` y renderizado `draw()`
